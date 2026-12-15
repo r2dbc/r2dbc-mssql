@@ -26,6 +26,7 @@ import io.r2dbc.mssql.message.type.TypeInformation;
 import io.r2dbc.mssql.util.Types;
 import org.junit.jupiter.api.Test;
 
+import java.nio.CharBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.stream.Collectors;
@@ -55,7 +56,7 @@ class MssqlReturnValuesUnitTests {
     MssqlReturnValues returnValues = MssqlReturnValues.toReturnValues(new DefaultCodecs(), Arrays.asList(this.first, this.second));
 
     @Test
-    void shouldReadCharacterArray() {
+    void shouldReadCharacterValues() {
 
         TypeInformation type = TypeInformation.builder().withServerType(SqlServerType.NVARCHAR).withLengthStrategy(LengthStrategy.USHORTLENTYPE)
             .withMaxLength(20).withCharset(StandardCharsets.US_ASCII).build();
@@ -63,6 +64,7 @@ class MssqlReturnValuesUnitTests {
         ReturnValue parameter = new ReturnValue(1, "@name", 0, type, data3);
         MssqlReturnValues values = MssqlReturnValues.toReturnValues(new DefaultCodecs(), Arrays.asList(parameter));
 
+        assertThat((Object) values.get("name", CharBuffer.class).toString()).isEqualTo("foo");
         assertThat(values.get("name", char[].class)).containsExactly('f', 'o', 'o');
         assertThat(values.get(0)).isEqualTo("foo");
     }

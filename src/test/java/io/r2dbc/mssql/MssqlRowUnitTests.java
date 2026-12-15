@@ -28,6 +28,7 @@ import io.r2dbc.mssql.message.type.TypeInformation;
 import io.r2dbc.mssql.util.Types;
 import org.junit.jupiter.api.Test;
 
+import java.nio.CharBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 
@@ -58,7 +59,7 @@ class MssqlRowUnitTests {
     MssqlRow row = new MssqlRow(this.codecs, this.rowToken, this.rowMetadata);
 
     @Test
-    void shouldReadCharacterArray() {
+    void shouldReadCharacterValues() {
 
         TypeInformation type = TypeInformation.builder().withServerType(SqlServerType.VARCHAR).withLengthStrategy(LengthStrategy.USHORTLENTYPE)
             .withMaxLength(20).withCharset(StandardCharsets.US_ASCII).build();
@@ -69,6 +70,13 @@ class MssqlRowUnitTests {
         MssqlRow row = new MssqlRow(this.codecs, RowToken.decode(this.characterData, columns), metadata);
 
         assertThat(row.get(0, char[].class)).containsExactly('f', 'o', 'o');
+
+        CharBuffer characters = row.get("name", CharBuffer.class);
+
+        assertThat(characters.isReadOnly()).isTrue();
+        assertThat(characters.position()).isZero();
+        assertThat(characters.length()).isEqualTo(3);
+        assertThat(characters.toString()).isEqualTo("foo");
         assertThat(row.get("name", char[].class)).containsExactly('f', 'o', 'o');
         assertThat(row.get(0)).isEqualTo("foo");
         assertThat(metadata.getColumnMetadata(0).getJavaType()).isEqualTo(String.class);

@@ -38,12 +38,15 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import reactor.core.publisher.Mono;
 
+import java.nio.ByteBuffer;
+import java.nio.CharBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Collections;
 
 import static io.r2dbc.mssql.message.type.TypeInformation.builder;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatObject;
 
 /**
  * Unit tests for {@link StringCodec}.
@@ -53,6 +56,22 @@ import static org.assertj.core.api.Assertions.assertThat;
 class StringCodecUnitTests {
 
     private static final DefaultCodecs CODECS = new DefaultCodecs();
+
+    @Test
+    void shouldCaptureRemainingCharactersWithoutAdvancingBuffer() {
+
+        RpcParameterContext context = RpcParameterContext.in(ValueContext.character(TestCollation.SQL_LATIN1_GENERAL_CP1_CI_AS, true));
+        CharBuffer source = ByteBuffer.allocateDirect(12).asCharBuffer().put("-Abcd-");
+        CharBuffer value = source.asReadOnlyBuffer();
+        value.position(1).limit(5);
+
+        Encoded encoded = CODECS.encode(TestByteBufAllocator.TEST, context, value);
+        source.put(1, 'X');
+
+        assertThat(value.position()).isOne();
+        assertThat(value.limit()).isEqualTo(5);
+        EncodedAssert.assertThat(encoded).isEqualToHex("40 1f 09 04 d0 00 34 08 00 41 00 62 00 63 00 64 00");
+    }
 
     @Test
     void shouldEncodeCharArray() {
@@ -133,7 +152,7 @@ class StringCodecUnitTests {
 
         for (SqlServerType type : new SqlServerType[]{SqlServerType.VARCHARMAX, SqlServerType.NVARCHARMAX}) {
             String text = "Abcd";
-            for (Object value : Arrays.asList(text, text.toCharArray(), Clob.from(Mono.just(text)))) {
+            for (Object value : Arrays.asList(text, text.toCharArray(), CharBuffer.wrap(text), Clob.from(Mono.just(text)))) {
                 PlpEncoded encoded = (PlpEncoded) CODECS.encode(TestByteBufAllocator.TEST, context, Parameters.in(type, value));
                 boolean national = type == SqlServerType.NVARCHARMAX;
                 assertThat(encoded.getFormalType()).isEqualTo(national ? "NVARCHAR(MAX)" : "VARCHAR(MAX)");
@@ -241,13 +260,16 @@ class StringCodecUnitTests {
     }
 
     @Test
-    void shouldDistinguishNullAndEmptyCharArrays() {
+    void shouldDistinguishNullAndEmptyCharacterValues() {
 
         TypeInformation type = builder().withServerType(SqlServerType.VARCHAR).withLengthStrategy(LengthStrategy.USHORTLENTYPE)
             .withMaxLength(20).withCharset(StandardCharsets.UTF_8).build();
         ByteBuf data = TestByteBufAllocator.TEST.buffer().writeShortLE(0xffff).writeShortLE(0);
 
         try {
+            ByteBuf copy = data.duplicate();
+            assertThatObject(CODECS.decode(copy, ColumnUtil.createColumn(type), CharBuffer.class)).isNull();
+            assertThatObject(CODECS.decode(copy, ColumnUtil.createColumn(type), CharBuffer.class)).isEqualTo(CharBuffer.wrap(""));
             assertThat(CODECS.decode(data, ColumnUtil.createColumn(type), char[].class)).isNull();
             assertThat(CODECS.decode(data, ColumnUtil.createColumn(type), char[].class)).isEmpty();
         } finally {
@@ -299,9 +321,11 @@ class StringCodecUnitTests {
             "00 6d 00 2c 00 64 00 61 00 76 00 69 00 64 00 2e 00 6d 00 61 00 61 00 73 00 73 00 65 00 6e 00 40 00 64 00 64 00 2d 00 70 00 75 00 62 00 2e 00 63 00 6f 00 6d 00 " +
             "00 00 00 00");
 
+        CharBuffer chars = CODECS.decode(data.duplicate(), ColumnUtil.createColumn(type), CharBuffer.class);
         char[] characters = CODECS.decode(data.duplicate(), ColumnUtil.createColumn(type), char[].class);
         String value = StringCodec.INSTANCE.decode(data, ColumnUtil.createColumn(type), String.class);
 
+        assertThatObject(chars).isEqualTo(CharBuffer.wrap(value));
         assertThat(characters).isEqualTo(value.toCharArray());
         assertThat(value).isEqualTo("leanne.ashton@dd-pub.com,david.maassen@dd-pub.com");
     }
