@@ -59,6 +59,7 @@ public final class DefaultCodecs implements Codecs {
                 StringCodec.INSTANCE,
                 BinaryCodec.INSTANCE,
             StringCodec.CHAR_ARRAY,
+            StringCodec.CHAR_BUFFER,
 
                 BooleanCodec.INSTANCE,
                 ByteCodec.INSTANCE,

@@ -209,14 +209,14 @@ This reference table shows the type mapping between [Microsoft SQL Server][m] an
 | [`timestamp`][sql-timestamp-ref]         | [`byte[]`][java-byte-ref]                                                                                                                                                                                               
 | [`smallmoney`][sql-money-ref]            | [`BigDecimal`][java-bigdecimal-ref]                                                                                                                                                                                     
 | [`money`][sql-money-ref]                 | [`BigDecimal`][java-bigdecimal-ref]                                                                                                                                                                                     
-| [`char`][sql-(var)char-ref]              | [`String`][java-string-ref], [`Clob`][r2dbc-clob-ref]                                                                                                                                                                   
-| [`varchar`][sql-(var)char-ref]           | [`String`][java-string-ref], [`Clob`][r2dbc-clob-ref], `char[]`                                                                                                                                                         
-| [`varcharmax`][sql-(var)char-ref]        | [`String`][java-string-ref], [`Clob`][r2dbc-clob-ref], `char[]`                                                                                                                                                         
-| [`nchar`][sql-n(var)char-ref]            | [`String`][java-string-ref], [`Clob`][r2dbc-clob-ref], `char[]`                                                                                                                                                         
-| [`nvarchar`][sql-n(var)char-ref]         | [`String`][java-string-ref], [`Clob`][r2dbc-clob-ref], `char[]`                                                                                                                                                         
-| [`nvarcharmax`][sql-n(var)char-ref]      | [`String`][java-string-ref], [`Clob`][r2dbc-clob-ref], `char[]`                                                                                                                                                         
-| [`text`][sql-(n)text-ref]                | [`String`][java-string-ref], [`Clob`][r2dbc-clob-ref], `char[]`                                                                                                                                                         
-| [`ntext`][sql-(n)text-ref]               | [`String`][java-string-ref], [`Clob`][r2dbc-clob-ref], `char[]`                                                                                                                                                         
+| [`char`][sql-(var)char-ref]              | [`String`][java-string-ref], [`Clob`][r2dbc-clob-ref], `char[]`, [`CharBuffer`][java-CharBuffer-ref]                                                                                                                    
+| [`varchar`][sql-(var)char-ref]           | [`String`][java-string-ref], [`Clob`][r2dbc-clob-ref], `char[]`, [`CharBuffer`][java-CharBuffer-ref]                                                                                                                    
+| [`varcharmax`][sql-(var)char-ref]        | [`String`][java-string-ref], [`Clob`][r2dbc-clob-ref], `char[]`, [`CharBuffer`][java-CharBuffer-ref]                                                                                                                    
+| [`nchar`][sql-n(var)char-ref]            | [`String`][java-string-ref], [`Clob`][r2dbc-clob-ref], `char[]`, [`CharBuffer`][java-CharBuffer-ref]                                                                                                                    
+| [`nvarchar`][sql-n(var)char-ref]         | [`String`][java-string-ref], [`Clob`][r2dbc-clob-ref], `char[]`, [`CharBuffer`][java-CharBuffer-ref]                                                                                                                    
+| [`nvarcharmax`][sql-n(var)char-ref]      | [`String`][java-string-ref], [`Clob`][r2dbc-clob-ref], `char[]`, [`CharBuffer`][java-CharBuffer-ref]                                                                                                                    
+| [`text`][sql-(n)text-ref]                | [`String`][java-string-ref], [`Clob`][r2dbc-clob-ref], `char[]`, [`CharBuffer`][java-CharBuffer-ref]                                                                                                                    
+| [`ntext`][sql-(n)text-ref]               | [`String`][java-string-ref], [`Clob`][r2dbc-clob-ref], `char[]`, [`CharBuffer`][java-CharBuffer-ref]                                                                                                                    
 | [`image`][sql-(n)text-ref]               | [**`ByteBuffer`**][java-ByteBuffer-ref], [`byte[]`][java-byte-ref], [`Blob`][r2dbc-blob-ref]                                                                                                                            
 | [`binary`][sql-binary-ref]               | [**`ByteBuffer`**][java-ByteBuffer-ref], [`byte[]`][java-byte-ref], [`Blob`][r2dbc-blob-ref]                                                                                                                            
 | [`varbinary`][sql-binary-ref]            | [**`ByteBuffer`**][java-ByteBuffer-ref], [`byte[]`][java-byte-ref], [`Blob`][r2dbc-blob-ref]                                                                                                                            
@@ -231,7 +231,6 @@ Types in **bold** indicate the native (default) Java type.
 
 **Note:** BLOB (`image`, `binary`, `varbinary` and `varbinary(max)`) and CLOB (`text`, `ntext`, `varchar(max)` and `nvarchar(max)`)
 values are fully materialized in the client before decoding. Make sure to account for proper memory sizing.
-
 
 [sql-bit-ref]: https://docs.microsoft.com/en-us/sql/t-sql/data-types/bit-transact-sql?view=sql-server-2017
 [sql-all-int-ref]: https://docs.microsoft.com/en-us/sql/t-sql/data-types/int-bigint-smallint-and-tinyint-transact-sql?view=sql-server-2017
@@ -275,6 +274,8 @@ values are fully materialized in the client before decoding. Make sure to accoun
 [java-boolean-ref]: https://docs.oracle.com/javase/8/docs/api/java/lang/Boolean.html
 
 [java-byte-ref]: https://docs.oracle.com/javase/8/docs/api/java/lang/Byte.html
+
+[java-CharBuffer-ref]: https://docs.oracle.com/javase/8/docs/api/java/nio/CharBuffer.html
 
 [java-ByteBuffer-ref]: https://docs.oracle.com/javase/8/docs/api/java/nio/ByteBuffer.html
 

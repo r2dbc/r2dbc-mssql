@@ -40,6 +40,7 @@ import reactor.util.Logger;
 import reactor.util.Loggers;
 import reactor.util.annotation.Nullable;
 
+import java.nio.CharBuffer;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -351,7 +352,7 @@ final class ParametrizedMssqlStatement extends MssqlStatementSupport implements 
     }
 
     private static boolean isTextualType(Class<?> type) {
-        return type == String.class || type == char[].class || Clob.class.isAssignableFrom(type);
+        return type == String.class || type == char[].class || CharBuffer.class.isAssignableFrom(type) || Clob.class.isAssignableFrom(type);
     }
 
     /**

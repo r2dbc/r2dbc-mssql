@@ -27,6 +27,7 @@ import io.r2dbc.mssql.message.type.TypeInformation;
 import io.r2dbc.mssql.util.Assert;
 import reactor.util.annotation.Nullable;
 
+import java.nio.CharBuffer;
 import java.nio.charset.Charset;
 import java.util.EnumSet;
 import java.util.Locale;
@@ -35,11 +36,11 @@ import java.util.UUID;
 import java.util.function.Function;
 
 /**
- * Codec for character values that are represented as {@link String} or {@code char[]}.
+ * Codec for character values that are represented as {@link String}, {@code char[]} or {@link CharBuffer}.
  *
  * <ul>
  * <li>Server types: (N)(VAR)CHAR, (N)TEXT {@link SqlServerType#GUID}</li>
- * <li>Java types: {@link String}, {@code char[]}</li>
+ * <li>Java types: {@link String}, {@code char[]}, {@link CharBuffer}</li>
  * <li>Downcast: to {@link UUID#toString()}</li>
  * </ul>
  *
@@ -51,6 +52,8 @@ final class StringCodec<T> extends AbstractCodec<T> {
     static final StringCodec<String> INSTANCE = new StringCodec<>(String.class, Function.identity(), Function.identity());
 
     static final StringCodec<char[]> CHAR_ARRAY = new StringCodec<>(char[].class, String::new, String::toCharArray);
+
+    static final StringCodec<CharBuffer> CHAR_BUFFER = new StringCodec<>(CharBuffer.class, CharBuffer::toString, CharBuffer::wrap);
 
     private static final Set<SqlServerType> SUPPORTED_TYPES = EnumSet.of(SqlServerType.CHAR, SqlServerType.NCHAR,
         SqlServerType.VARCHAR, SqlServerType.NVARCHAR,
