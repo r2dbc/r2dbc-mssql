@@ -76,6 +76,7 @@ final class MssqlRowMetadata extends NamedCollectionSupport<Column> implements R
 
     @Override
     public MssqlColumnMetadata getColumnMetadata(String identifier) {
+        Assert.notNull(identifier, "identifier must not be null");
         if (this.metadataCache == null) {
             this.metadataCache = new HashMap<>();
         }

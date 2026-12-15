@@ -29,8 +29,10 @@ import java.util.Collection;
 final class EscapeAwareNameMatcher {
 
     @Nullable
-    public static String find(String name, Collection<String> names) {
-
+    public static String find(@Nullable String name, Collection<String> names) {
+        if (name == null) {
+            return null;
+        }
         for (String s : names) {
             if (matches(name, s)) {
                 return s;
