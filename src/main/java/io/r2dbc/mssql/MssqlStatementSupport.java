@@ -79,6 +79,10 @@ abstract class MssqlStatementSupport implements MssqlStatement {
 
         Assert.requireNonNull(columns, "columns must not be null");
 
+        for (String column : columns) {
+            Assert.requireNonNull(column, "Column name must not be null");
+        }
+
         this.generatedColumns = columns;
         return this;
     }
