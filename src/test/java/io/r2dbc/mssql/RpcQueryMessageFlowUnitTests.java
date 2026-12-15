@@ -28,18 +28,27 @@ import io.r2dbc.mssql.message.TransactionDescriptor;
 import io.r2dbc.mssql.message.header.HeaderOptions;
 import io.r2dbc.mssql.message.header.Status;
 import io.r2dbc.mssql.message.header.Type;
-import io.r2dbc.mssql.message.token.*;
+import io.r2dbc.mssql.message.token.AllHeaders;
+import io.r2dbc.mssql.message.token.DoneInProcToken;
+import io.r2dbc.mssql.message.token.DoneProcToken;
+import io.r2dbc.mssql.message.token.DoneToken;
+import io.r2dbc.mssql.message.token.ErrorToken;
+import io.r2dbc.mssql.message.token.RpcRequest;
 import io.r2dbc.mssql.message.type.Collation;
 import io.r2dbc.mssql.util.ClientMessageAssert;
 import io.r2dbc.mssql.util.HexUtils;
 import io.r2dbc.mssql.util.TestByteBufAllocator;
+import io.r2dbc.mssql.util.TestCollation;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import reactor.core.publisher.Sinks;
 import reactor.core.publisher.SynchronousSink;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.*;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 
 /**
  * Unit tests for {@link RpcQueryMessageFlow}.
@@ -60,7 +69,7 @@ class RpcQueryMessageFlowUnitTests {
     DefaultCodecs codecs = new DefaultCodecs();
 
     // windows-1252
-    Collation collation = Collation.from(13632521, 52);
+    Collation collation = TestCollation.SQL_LATIN1_GENERAL_CP1_CI_AS;
 
     @BeforeEach
     void setUp() {

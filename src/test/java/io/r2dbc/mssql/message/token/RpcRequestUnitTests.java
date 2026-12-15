@@ -29,6 +29,7 @@ import io.r2dbc.mssql.message.type.Collation;
 import io.r2dbc.mssql.util.ClientMessageAssert;
 import io.r2dbc.mssql.util.HexUtils;
 import io.r2dbc.mssql.util.TestByteBufAllocator;
+import io.r2dbc.mssql.util.TestCollation;
 import io.r2dbc.spi.Blob;
 import org.junit.jupiter.api.Test;
 import reactor.core.publisher.Flux;
@@ -75,7 +76,7 @@ class RpcRequestUnitTests {
         int resultSetScrollOpt = SCROLLOPT_FAST_FORWARD;
         int resultSetCCOpt = CCOPT_READ_ONLY | CCOPT_ALLOW_DIRECT;
 
-        Collation collation = Collation.from(13632521, 52);
+        Collation collation = TestCollation.SQL_LATIN1_GENERAL_CP1_CI_AS;
 
         RpcRequest rpcRequest = RpcRequest.builder() //
             .withProcId(RpcRequest.Sp_CursorOpen) //
@@ -119,7 +120,7 @@ class RpcRequestUnitTests {
         int resultSetScrollOpt = SCROLLOPT_FAST_FORWARD;
         int resultSetCCOpt = CCOPT_READ_ONLY | CCOPT_ALLOW_DIRECT;
 
-        Collation collation = Collation.from(13632521, 52);
+        Collation collation = TestCollation.SQL_LATIN1_GENERAL_CP1_CI_AS;
 
         Blob blob = Blob.from(Flux.range(0, 10)
             .map(it -> String.format("X%05d    0123456789", it))
