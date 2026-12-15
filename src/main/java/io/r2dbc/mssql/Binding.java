@@ -74,7 +74,7 @@ class Binding {
     }
 
     /**
-     * Clear/release binding values.
+     * Release binding values that were not consumed. Parameters remain bound as concurrent request encoding might still read them.
      */
     void clear() {
 
@@ -83,8 +83,6 @@ class Binding {
                 parameter.encoded.dispose();
             }
         });
-
-        this.parameters.clear();
     }
 
     /**

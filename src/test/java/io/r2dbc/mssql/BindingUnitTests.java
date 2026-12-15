@@ -84,7 +84,7 @@ class BindingUnitTests {
         binding.add("foo", RpcDirection.IN, Encoded.of(TdsDataType.INT8, buffer));
         binding.clear();
 
-        assertThat(binding.isEmpty()).isTrue();
+        assertThat(binding.isEmpty()).isFalse();
         assertThat(buffer.refCnt()).isZero();
     }
 }

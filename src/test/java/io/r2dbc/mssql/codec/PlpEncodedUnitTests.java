@@ -30,7 +30,11 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.mockito.Mockito.*;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 /**
  * Unit tests for {@link PlpEncoded}.
@@ -197,5 +201,30 @@ class PlpEncodedUnitTests {
             .verifyError(IllegalStateException.class);
 
         verify(composite).release();
+    }
+
+    @Test
+    void shouldNotDiscardStreamedValue() {
+
+        AtomicInteger discarded = new AtomicInteger();
+        PlpEncoded encoded = new PlpEncoded(SqlServerType.VARBINARYMAX, TestByteBufAllocator.TEST, Flux.never(), discarded::incrementAndGet);
+
+        encoded.chunked(() -> 1).subscribe().dispose();
+        encoded.dispose();
+
+        assertThat(discarded).hasValue(0);
+    }
+
+    @Test
+    void shouldNotStreamDiscardedValue() {
+
+        AtomicInteger discarded = new AtomicInteger();
+        PlpEncoded encoded = new PlpEncoded(SqlServerType.VARBINARYMAX, TestByteBufAllocator.TEST, Flux.never(), discarded::incrementAndGet);
+
+        encoded.dispose();
+        encoded.dispose();
+
+        encoded.chunked(() -> 1).as(StepVerifier::create).verifyError(IllegalStateException.class);
+        assertThat(discarded).hasValue(1);
     }
 }

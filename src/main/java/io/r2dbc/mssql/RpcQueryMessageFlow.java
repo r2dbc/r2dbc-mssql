@@ -24,7 +24,15 @@ import io.r2dbc.mssql.codec.RpcDirection;
 import io.r2dbc.mssql.message.ClientMessage;
 import io.r2dbc.mssql.message.Message;
 import io.r2dbc.mssql.message.TransactionDescriptor;
-import io.r2dbc.mssql.message.token.*;
+import io.r2dbc.mssql.message.token.AbstractDoneToken;
+import io.r2dbc.mssql.message.token.AbstractInfoToken;
+import io.r2dbc.mssql.message.token.ColumnMetadataToken;
+import io.r2dbc.mssql.message.token.DoneInProcToken;
+import io.r2dbc.mssql.message.token.DoneProcToken;
+import io.r2dbc.mssql.message.token.ErrorToken;
+import io.r2dbc.mssql.message.token.ReturnValue;
+import io.r2dbc.mssql.message.token.RowToken;
+import io.r2dbc.mssql.message.token.RpcRequest;
 import io.r2dbc.mssql.message.type.Collation;
 import io.r2dbc.mssql.util.Assert;
 import org.reactivestreams.Publisher;
@@ -121,7 +129,8 @@ final class RpcQueryMessageFlow {
         CursorState state = new CursorState();
         state.directMode = true;
 
-        Flux<Message> exchange = client.exchange(Mono.fromSupplier(() -> spExecuteSql(query, binding, client.getRequiredCollation(), client.getTransactionDescriptor())), state.getConversation());
+        Flux<Message> exchange =
+            client.exchange(Mono.fromSupplier(() -> spExecuteSql(query, binding, client.getRequiredCollation(), client.getTransactionDescriptor())), state.getConversation()).doFinally(ignore -> binding.clear());
         OnCursorComplete cursorComplete = new OnCursorComplete();
 
         Flux<Message> messages = exchange //
@@ -239,7 +248,7 @@ final class RpcQueryMessageFlow {
         }
 
         CursorState state = new CursorState();
-        Flux<Message> exchange = client.exchange(messageProducer, state.getConversation());
+        Flux<Message> exchange = client.exchange(messageProducer, state.getConversation()).doFinally(ignore -> binding.clear());
         OnCursorComplete cursorComplete = new OnCursorComplete();
 
         Flux<Message> messages = exchange //

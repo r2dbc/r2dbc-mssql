@@ -37,6 +37,7 @@ import reactor.util.concurrent.Queues;
 import reactor.util.context.Context;
 
 import java.util.Queue;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicLongFieldUpdater;
 import java.util.function.IntSupplier;
@@ -48,6 +49,14 @@ import java.util.function.IntSupplier;
  * @author Mark Paluch
  */
 public class PlpEncoded extends Encoded {
+
+    private static final int NEW = 0;
+
+    private static final int STREAMING = 1;
+
+    private static final int DISCARDED = 2;
+
+    private final AtomicInteger state = new AtomicInteger(NEW);
 
     private final SqlServerType serverType;
 
@@ -75,12 +84,14 @@ public class PlpEncoded extends Encoded {
 
     @Override
     public boolean isDisposed() {
-        return this.disposable.isDisposed();
+        return this.state.get() != NEW;
     }
 
     @Override
     public void dispose() {
-        this.disposable.dispose();
+        if (this.state.compareAndSet(NEW, DISCARDED)) {
+            this.disposable.dispose();
+        }
     }
 
     /**
@@ -101,7 +112,14 @@ public class PlpEncoded extends Encoded {
      * @return
      */
     public Flux<ByteBuf> chunked(IntSupplier chunkSize, boolean withSizeHeaders) {
-        return new ChunkOperator(Flux.from(this.dataStream), this.allocator, chunkSize, withSizeHeaders);
+        return Flux.defer(() -> {
+
+            if (!this.state.compareAndSet(NEW, STREAMING) && this.state.get() == DISCARDED) {
+                return Flux.error(new IllegalStateException("Value has been discarded"));
+            }
+
+            return new ChunkOperator(Flux.from(this.dataStream), this.allocator, chunkSize, withSizeHeaders);
+        });
     }
 
     @Override

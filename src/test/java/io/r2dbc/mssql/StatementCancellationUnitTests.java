@@ -32,15 +32,14 @@ import org.reactivestreams.Publisher;
 import reactor.core.publisher.Flux;
 import reactor.core.scheduler.Schedulers;
 
-import java.time.Duration;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 
+import static io.r2dbc.mssql.util.Await.await;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
-import static org.testcontainers.shaded.org.awaitility.Awaitility.await;
 
 /**
  * Unit tests for releasing rows of {@link MssqlResult results} that get cancelled from another thread.
@@ -89,7 +88,7 @@ class StatementCancellationUnitTests {
                 .blockLast();
         }
 
-        await().atMost(Duration.ofSeconds(5)).until(() -> created.get() - released.get(), lost -> lost == 0);
+        await().until(() -> created.get() - released.get(), lost -> lost == 0);
     }
 
     static RowToken row(AtomicLong created, AtomicLong released) {
