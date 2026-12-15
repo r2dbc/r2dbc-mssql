@@ -17,6 +17,7 @@
 package io.r2dbc.mssql.client;
 
 import io.netty.util.AbstractReferenceCounted;
+import io.netty.util.ReferenceCountUtil;
 import io.netty.util.ReferenceCounted;
 import io.r2dbc.mssql.message.Message;
 import org.junit.jupiter.api.Test;
@@ -135,6 +136,7 @@ class ConversationUnitTests {
 
         attach(messages.asFlux()).transform(this.conversation::detach)
                 .take(1)
+            .doOnDiscard(ReferenceCounted.class, ReferenceCountUtil::release)
                 .as(StepVerifier::create)
                 .then(() -> messages.tryEmitNext(this.message))
                 .expectNext(this.message)

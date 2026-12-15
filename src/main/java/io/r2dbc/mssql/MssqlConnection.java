@@ -16,6 +16,8 @@
 
 package io.r2dbc.mssql;
 
+import io.netty.util.ReferenceCountUtil;
+import io.netty.util.ReferenceCounted;
 import io.r2dbc.mssql.api.MssqlTransactionDefinition;
 import io.r2dbc.mssql.client.Client;
 import io.r2dbc.mssql.client.ConnectionContext;
@@ -424,7 +426,7 @@ public final class MssqlConnection implements Connection {
         ExceptionFactory factory = ExceptionFactory.withSql(sql);
         return QueryMessageFlow.exchange(this.client, sql)
                 .handle(factory::handleErrorResponse)
-                .then();
+            .then().doOnDiscard(ReferenceCounted.class, ReferenceCountUtil::release);
     }
 
     private Mono<Void> useTransactionStatus(Function<TransactionStatus, Publisher<?>> function) {

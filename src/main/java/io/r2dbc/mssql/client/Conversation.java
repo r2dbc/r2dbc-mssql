@@ -17,7 +17,6 @@
 package io.r2dbc.mssql.client;
 
 import io.netty.util.ReferenceCountUtil;
-import io.netty.util.ReferenceCounted;
 import io.r2dbc.mssql.message.Message;
 import io.r2dbc.mssql.util.Assert;
 import io.r2dbc.mssql.util.Operators;
@@ -77,6 +76,7 @@ public final class Conversation {
     /**
      * Detach the subscriber from {@code source} on cancellation while keeping the window running: the remaining
      * messages are consumed so the conversation reaches its final message, and discarded instead of being delivered.
+     * Releasing discarded messages is up to the discard hook of the subscriber, see {@link Flux#doOnDiscard}.
      * <p>Cancelling anywhere else abandons the window, unless the final message has already closed it. Message flows
      * apply {@code detach} downstream of the stage that advances their protocol state, so that state keeps being
      * advanced while the remainder drains.
@@ -86,7 +86,7 @@ public final class Conversation {
      */
     public Flux<Message> detach(Flux<Message> source) {
         Assert.requireNonNull(source, "Source must not be null");
-        return Operators.discardOnCancel(source, () -> this.cancelled = true).doOnDiscard(ReferenceCounted.class, ReferenceCountUtil::release);
+        return Operators.discardOnCancel(source, () -> this.cancelled = true);
     }
 
     /**

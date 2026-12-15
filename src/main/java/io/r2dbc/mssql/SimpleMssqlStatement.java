@@ -16,6 +16,8 @@
 
 package io.r2dbc.mssql;
 
+import io.netty.util.ReferenceCountUtil;
+import io.netty.util.ReferenceCounted;
 import io.r2dbc.mssql.client.Client;
 import io.r2dbc.mssql.client.ConnectionContext;
 import io.r2dbc.mssql.codec.Codecs;
@@ -24,6 +26,7 @@ import io.r2dbc.mssql.message.token.AbstractDoneToken;
 import io.r2dbc.mssql.message.token.DoneInProcToken;
 import io.r2dbc.mssql.message.token.SqlBatch;
 import io.r2dbc.mssql.util.Assert;
+import io.r2dbc.mssql.util.Operators;
 import org.reactivestreams.Publisher;
 import reactor.core.publisher.Flux;
 import reactor.util.Logger;
@@ -143,8 +146,8 @@ final class SimpleMssqlStatement extends MssqlStatementSupport implements MssqlS
             exchange = exchange.transform(GeneratedValues::reduceToSingleCountDoneToken);
         }
 
-        return exchange.windowUntil(windowUntil) //
-            .map(it -> DefaultMssqlResult.toResult(this.sql, this.context, this.codecs, it, false));
+        return Operators.windowUntil(exchange, windowUntil) //
+            .map(it -> DefaultMssqlResult.toResult(this.sql, this.context, this.codecs, it.doOnDiscard(ReferenceCounted.class, ReferenceCountUtil::release), false)).doOnDiscard(ReferenceCounted.class, ReferenceCountUtil::release);
     }
 
     @Override
