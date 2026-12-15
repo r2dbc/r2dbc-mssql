@@ -26,7 +26,11 @@ import io.r2dbc.spi.R2dbcType;
 import io.r2dbc.spi.Type;
 import reactor.util.annotation.Nullable;
 
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -117,6 +121,10 @@ public final class DefaultCodecs implements Codecs {
             parameterValue = parameter.getValue();
 
             if (parameter.getType() instanceof Type.InferredType && parameterValue == null) {
+                if (context.getValueContext() instanceof RpcParameterContext.CharacterValueContext) {
+                    RpcParameterContext.CharacterValueContext character = (RpcParameterContext.CharacterValueContext) context.getValueContext();
+                    return CharacterEncoder.encodeNull(character.isSendStringParametersAsUnicode() ? SqlServerType.NVARCHAR : SqlServerType.VARCHAR);
+                }
                 return encodeNull(allocator, parameter.getType().getJavaType());
             }
 

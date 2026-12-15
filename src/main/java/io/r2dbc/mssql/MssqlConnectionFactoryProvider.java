@@ -87,8 +87,8 @@ public final class MssqlConnectionFactoryProvider implements ConnectionFactoryPr
     public static final Option<Object> PREFER_CURSORED_EXECUTION = Option.valueOf("preferCursoredExecution");
 
     /**
-     * Configure whether to send character data as unicode (NVARCHAR, NCHAR, NTEXT) or whether to use the database encoding. Enabled by default.
-     * If disabled, {@link CharSequence} data is sent using the database-specific collation such as ASCII/MBCS instead of Unicode.
+     * Configure whether to send inferred string and CLOB parameters as unicode (default) or use the database encoding.
+     * Explicit character types take precedence.
      */
     public static final Option<Boolean> SEND_STRING_PARAMETERS_AS_UNICODE = Option.valueOf("sendStringParametersAsUnicode");
 

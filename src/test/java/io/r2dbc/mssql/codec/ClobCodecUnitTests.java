@@ -20,7 +20,11 @@ import io.netty.buffer.ByteBuf;
 import io.netty.buffer.PooledByteBufAllocator;
 import io.r2dbc.mssql.message.tds.Encode;
 import io.r2dbc.mssql.message.tds.ServerCharset;
-import io.r2dbc.mssql.message.type.*;
+import io.r2dbc.mssql.message.type.Length;
+import io.r2dbc.mssql.message.type.LengthStrategy;
+import io.r2dbc.mssql.message.type.PlpLength;
+import io.r2dbc.mssql.message.type.SqlServerType;
+import io.r2dbc.mssql.message.type.TypeInformation;
 import io.r2dbc.mssql.util.EncodedAssert;
 import io.r2dbc.mssql.util.HexUtils;
 import io.r2dbc.mssql.util.TdsEncoded;
@@ -48,7 +52,7 @@ class ClobCodecUnitTests {
         Encoded encoded = ClobCodec.INSTANCE.encodeNull(TestByteBufAllocator.TEST);
 
         EncodedAssert.assertThat(encoded).isEqualToHex("40 1f 00 00 00 00 00 ff ff");
-        assertThat(encoded.getFormalType()).isEqualTo("varchar(8000)");
+        assertThat(encoded.getFormalType()).isEqualTo("nvarchar(4000)");
     }
 
     @Test

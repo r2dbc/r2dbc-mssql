@@ -20,13 +20,27 @@ import io.netty.buffer.ByteBuf;
 import io.r2dbc.mssql.codec.RpcParameterContext.ValueContext;
 import io.r2dbc.mssql.message.tds.Encode;
 import io.r2dbc.mssql.message.tds.ServerCharset;
-import io.r2dbc.mssql.message.type.*;
+import io.r2dbc.mssql.message.type.Collation;
+import io.r2dbc.mssql.message.type.LengthStrategy;
+import io.r2dbc.mssql.message.type.PlpLength;
+import io.r2dbc.mssql.message.type.SqlServerType;
+import io.r2dbc.mssql.message.type.TdsDataType;
+import io.r2dbc.mssql.message.type.TypeInformation;
 import io.r2dbc.mssql.util.EncodedAssert;
 import io.r2dbc.mssql.util.HexUtils;
 import io.r2dbc.mssql.util.TestByteBufAllocator;
+import io.r2dbc.mssql.util.TestCollation;
+import io.r2dbc.spi.Clob;
+import io.r2dbc.spi.Parameters;
+import io.r2dbc.spi.R2dbcType;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import reactor.core.publisher.Mono;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
+import java.util.Collections;
 
 import static io.r2dbc.mssql.message.type.TypeInformation.builder;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -38,10 +52,93 @@ import static org.assertj.core.api.Assertions.assertThat;
  */
 class StringCodecUnitTests {
 
+    private static final DefaultCodecs CODECS = new DefaultCodecs();
+
+    @Test
+    void shouldSelectVarcharMaxByUtf8ByteLength() {
+
+        RpcParameterContext context = RpcParameterContext.in(ValueContext.character(TestCollation.EN_US_UTF8, true));
+        String prefix = String.join("", Collections.nCopies(2666, "漢"));
+
+        Encoded shortValue = CODECS.encode(TestByteBufAllocator.TEST, context, Parameters.in(R2dbcType.VARCHAR, prefix + "ab"));
+        assertThat(shortValue.getFormalType()).isEqualTo("varchar(8000)");
+        ByteBuf buffer = shortValue.getValue();
+        try {
+            assertThat(buffer.getUnsignedShortLE(7)).isEqualTo(8000);
+            assertThat(buffer.readableBytes()).isEqualTo(8009);
+        } finally {
+            buffer.release();
+        }
+
+        Encoded longValue = CODECS.encode(TestByteBufAllocator.TEST, context, Parameters.in(R2dbcType.VARCHAR, prefix + "漢"));
+        assertThat(longValue.getFormalType()).isEqualTo("VARCHAR(MAX)");
+        ByteBuf chunk = ((PlpEncoded) longValue).chunked(() -> 8192).single().block();
+        try {
+            assertThat(chunk.readableBytes()).isEqualTo(8001);
+        } finally {
+            chunk.release();
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void explicitTypeDeterminesEncoding(boolean unicode) {
+
+        RpcParameterContext context = RpcParameterContext.in(ValueContext.character(TestCollation.SQL_LATIN1_GENERAL_CP1_CI_AS, unicode));
+
+        Encoded varchar = CODECS.encode(TestByteBufAllocator.TEST, context, Parameters.in(R2dbcType.VARCHAR, "Abcd"));
+        assertThat(varchar.getDataType()).isEqualTo(TdsDataType.BIGVARCHAR);
+        EncodedAssert.assertThat(varchar).isEqualToHex("40 1f 09 04 d0 00 34 04 00 41 62 63 64");
+
+        Encoded nvarchar = CODECS.encode(TestByteBufAllocator.TEST, context, Parameters.in(R2dbcType.NVARCHAR, "Abcd"));
+        assertThat(nvarchar.getDataType()).isEqualTo(TdsDataType.NVARCHAR);
+        EncodedAssert.assertThat(nvarchar).isEqualToHex("40 1f 09 04 d0 00 34 08 00 41 00 62 00 63 00 64 00");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void shouldDeclareNullAccordingToParameterType(boolean unicode) {
+
+        RpcParameterContext context = RpcParameterContext.in(ValueContext.character(Collation.RAW, unicode));
+
+        Encoded varchar = CODECS.encode(TestByteBufAllocator.TEST, context, Parameters.in(R2dbcType.VARCHAR));
+        assertThat(varchar.getFormalType()).isEqualTo("varchar(8000)");
+        assertThat(varchar.getDataType()).isEqualTo(TdsDataType.BIGVARCHAR);
+
+        Encoded nvarchar = CODECS.encode(TestByteBufAllocator.TEST, context, Parameters.in(R2dbcType.NVARCHAR));
+        assertThat(nvarchar.getFormalType()).isEqualTo("nvarchar(4000)");
+        assertThat(nvarchar.getDataType()).isEqualTo(TdsDataType.NVARCHAR);
+
+        Encoded inferred = CODECS.encode(TestByteBufAllocator.TEST, context, Parameters.in(String.class));
+        assertThat(inferred.getDataType()).isEqualTo(unicode ? TdsDataType.NVARCHAR : TdsDataType.BIGVARCHAR);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void explicitMaxTypeDeterminesChunkEncoding(boolean unicode) {
+
+        RpcParameterContext context = RpcParameterContext.in(ValueContext.character(TestCollation.SQL_LATIN1_GENERAL_CP1_CI_AS, unicode));
+
+        for (SqlServerType type : new SqlServerType[]{SqlServerType.VARCHARMAX, SqlServerType.NVARCHARMAX}) {
+            String text = "Abcd";
+            for (Object value : Arrays.asList(text, Clob.from(Mono.just(text)))) {
+                PlpEncoded encoded = (PlpEncoded) CODECS.encode(TestByteBufAllocator.TEST, context, Parameters.in(type, value));
+                boolean national = type == SqlServerType.NVARCHARMAX;
+                assertThat(encoded.getFormalType()).isEqualTo(national ? "NVARCHAR(MAX)" : "VARCHAR(MAX)");
+                ByteBuf chunk = encoded.chunked(() -> 1024).single().block();
+                try {
+                    assertThat(chunk.toString(national ? StandardCharsets.UTF_16LE : StandardCharsets.US_ASCII)).isEqualTo(text);
+                } finally {
+                    chunk.release();
+                }
+            }
+        }
+    }
+
     @Test
     void shouldEncodeNvarchar() {
 
-        Collation collation = Collation.from(13632521, 52);
+        Collation collation = TestCollation.SQL_LATIN1_GENERAL_CP1_CI_AS;
 
         ByteBuf data = TestByteBufAllocator.TEST.buffer();
         Encode.uShort(data, 12);
@@ -70,7 +167,7 @@ class StringCodecUnitTests {
     @Test
     void shouldEncodeVarchar() {
 
-        Collation collation = Collation.from(13632521, 52);
+        Collation collation = TestCollation.SQL_LATIN1_GENERAL_CP1_CI_AS;
 
         Encoded encoded = StringCodec.INSTANCE.encode(TestByteBufAllocator.TEST, RpcParameterContext.in(ValueContext.character(collation, false)), "foobar");
 
@@ -98,7 +195,7 @@ class StringCodecUnitTests {
         Encoded encoded = StringCodec.INSTANCE.encodeNull(TestByteBufAllocator.TEST);
 
         EncodedAssert.assertThat(encoded).isEqualToHex("40 1f 00 00 00 00 00 ff ff");
-        assertThat(encoded.getFormalType()).isEqualTo("varchar(8000)");
+        assertThat(encoded.getFormalType()).isEqualTo("nvarchar(4000)");
     }
 
     @Test

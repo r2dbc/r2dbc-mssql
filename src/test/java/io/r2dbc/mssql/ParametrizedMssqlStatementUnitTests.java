@@ -32,6 +32,8 @@ import io.r2dbc.mssql.util.TestByteBufAllocator;
 import io.r2dbc.mssql.util.Types;
 import io.r2dbc.spi.Parameters;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import reactor.test.StepVerifier;
 
 import java.math.BigDecimal;
@@ -53,6 +55,19 @@ class ParametrizedMssqlStatementUnitTests {
     PreparedStatementCache statementCache = new IndefinitePreparedStatementCache();
 
     ConnectionOptions connectionOptions = new ConnectionOptions(sql -> true, new DefaultCodecs(), this.statementCache, true);
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void shouldUseConnectionEncodingForNulls(boolean unicode) {
+
+        ConnectionOptions options = new ConnectionOptions(sql -> true, new DefaultCodecs(), this.statementCache, unicode);
+        ParametrizedMssqlStatement statement = new ParametrizedMssqlStatement(TestClient.NO_OP, options, "SELECT @first, @second");
+
+        statement.bindNull("first", String.class).bind("second", Parameters.in(String.class));
+
+        String type = unicode ? "nvarchar(4000)" : "varchar(8000)";
+        assertThat(statement.getBindings().first().getFormalParameters()).isEqualTo("@first " + type + ",@second " + type);
+    }
 
     @Test
     void shouldSupportSql() {
