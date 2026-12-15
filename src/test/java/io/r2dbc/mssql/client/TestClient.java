@@ -24,6 +24,7 @@ import io.r2dbc.mssql.message.tds.Redirect;
 import io.r2dbc.mssql.message.type.Collation;
 import io.r2dbc.mssql.util.Assert;
 import io.r2dbc.mssql.util.TestByteBufAllocator;
+import io.r2dbc.mssql.util.TestCollation;
 import org.assertj.core.api.Assertions;
 import org.reactivestreams.Publisher;
 import reactor.core.publisher.Flux;
@@ -139,7 +140,7 @@ public final class TestClient implements Client {
     public Optional<Collation> getDatabaseCollation() {
 
         // windows-1252
-        return Optional.of(Collation.from(13632521, 52));
+        return Optional.of(TestCollation.SQL_LATIN1_GENERAL_CP1_CI_AS);
     }
 
     @Override
