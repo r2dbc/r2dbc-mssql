@@ -19,13 +19,14 @@ package io.r2dbc.mssql;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import io.r2dbc.mssql.codec.DefaultCodecs;
-import io.r2dbc.mssql.message.token.Column;
 import io.r2dbc.mssql.message.token.ReturnValue;
+import io.r2dbc.mssql.message.type.LengthStrategy;
 import io.r2dbc.mssql.message.type.SqlServerType;
 import io.r2dbc.mssql.message.type.TypeInformation;
 import io.r2dbc.mssql.util.Types;
 import org.junit.jupiter.api.Test;
 
+import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.stream.Collectors;
 
@@ -41,17 +42,30 @@ class MssqlReturnValuesUnitTests {
 
     TypeInformation integer = Types.integer();
 
-    Column column = new Column(0, "foo", this.integer, null);
-
     ByteBuf data1 = Unpooled.wrappedBuffer(new byte[]{(byte) 0x4, 0x42, 0, 0, 0});
 
     ByteBuf data2 = Unpooled.wrappedBuffer(new byte[]{(byte) 0x4, 0x43, 0, 0, 0});
+
+    ByteBuf data3 = Unpooled.wrappedBuffer(new byte[]{(byte) 0x3, 0, 'f', 'o', 'o'});
 
     ReturnValue first = new ReturnValue(6, "@First", 0, this.integer, this.data1);
 
     ReturnValue second = new ReturnValue(17, "@Second", 0, this.integer, this.data2);
 
     MssqlReturnValues returnValues = MssqlReturnValues.toReturnValues(new DefaultCodecs(), Arrays.asList(this.first, this.second));
+
+    @Test
+    void shouldReadCharacterArray() {
+
+        TypeInformation type = TypeInformation.builder().withServerType(SqlServerType.NVARCHAR).withLengthStrategy(LengthStrategy.USHORTLENTYPE)
+            .withMaxLength(20).withCharset(StandardCharsets.US_ASCII).build();
+
+        ReturnValue parameter = new ReturnValue(1, "@name", 0, type, data3);
+        MssqlReturnValues values = MssqlReturnValues.toReturnValues(new DefaultCodecs(), Arrays.asList(parameter));
+
+        assertThat(values.get("name", char[].class)).containsExactly('f', 'o', 'o');
+        assertThat(values.get(0)).isEqualTo("foo");
+    }
 
     @Test
     void shouldRejectNullParameterName() {

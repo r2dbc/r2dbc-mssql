@@ -58,6 +58,7 @@ public final class DefaultCodecs implements Codecs {
                 // Prioritized Codecs
                 StringCodec.INSTANCE,
                 BinaryCodec.INSTANCE,
+            StringCodec.CHAR_ARRAY,
 
                 BooleanCodec.INSTANCE,
                 ByteCodec.INSTANCE,

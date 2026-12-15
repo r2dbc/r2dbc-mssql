@@ -22,10 +22,13 @@ import io.r2dbc.mssql.codec.Codecs;
 import io.r2dbc.mssql.codec.DefaultCodecs;
 import io.r2dbc.mssql.message.token.Column;
 import io.r2dbc.mssql.message.token.RowToken;
+import io.r2dbc.mssql.message.type.LengthStrategy;
+import io.r2dbc.mssql.message.type.SqlServerType;
 import io.r2dbc.mssql.message.type.TypeInformation;
 import io.r2dbc.mssql.util.Types;
 import org.junit.jupiter.api.Test;
 
+import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -46,11 +49,30 @@ class MssqlRowUnitTests {
 
     ByteBuf data = Unpooled.wrappedBuffer(new byte[]{(byte) 0x4, 0x42, 0, 0, 0});
 
+    ByteBuf characterData = Unpooled.unreleasableBuffer(Unpooled.wrappedBuffer(new byte[]{3, 0, 'f', 'o', 'o'}));
+
     RowToken rowToken = RowToken.decode(this.data, new Column[]{this.column});
 
     MssqlRowMetadata rowMetadata = new MssqlRowMetadata(this.codecs, new Column[]{this.column}, Collections.singletonMap("foo", this.column));
 
     MssqlRow row = new MssqlRow(this.codecs, this.rowToken, this.rowMetadata);
+
+    @Test
+    void shouldReadCharacterArray() {
+
+        TypeInformation type = TypeInformation.builder().withServerType(SqlServerType.VARCHAR).withLengthStrategy(LengthStrategy.USHORTLENTYPE)
+            .withMaxLength(20).withCharset(StandardCharsets.US_ASCII).build();
+
+        Column column = new Column(0, "name", type, null);
+        Column[] columns = {column};
+        MssqlRowMetadata metadata = new MssqlRowMetadata(this.codecs, columns, Collections.singletonMap("name", column));
+        MssqlRow row = new MssqlRow(this.codecs, RowToken.decode(this.characterData, columns), metadata);
+
+        assertThat(row.get(0, char[].class)).containsExactly('f', 'o', 'o');
+        assertThat(row.get("name", char[].class)).containsExactly('f', 'o', 'o');
+        assertThat(row.get(0)).isEqualTo("foo");
+        assertThat(metadata.getColumnMetadata(0).getJavaType()).isEqualTo(String.class);
+    }
 
     @Test
     void shouldReadRowByIndex() {
