@@ -168,6 +168,7 @@ final class ParametrizedMssqlStatement extends MssqlStatementSupport implements 
                     clearBindings(iterator);
                 })
                 .doOnError(e -> clearBindings(iterator))
+                .doOnDiscard(Binding.class, Binding::clear)
                 .doOnDiscard(MssqlResult.class, result -> result.getRowsUpdated().subscribe(null, e -> LOGGER.debug(this.context.getMessage("Failed to consume a discarded result"), e)));
 
         });
@@ -201,11 +202,8 @@ final class ParametrizedMssqlStatement extends MssqlStatementSupport implements 
     private void clearBindings(Iterator<Binding> iterator) {
 
         while (iterator.hasNext()) {
-            // exhaust iterator, ignore returned elements
-            iterator.next();
+            iterator.next().clear();
         }
-
-        this.bindings.clear();
     }
 
     @Override
@@ -647,13 +645,6 @@ final class ParametrizedMssqlStatement extends MssqlStatementSupport implements 
             }
 
             return this.current;
-        }
-
-        /**
-         * Clear/release binding values.
-         */
-        void clear() {
-            this.bindings.forEach(Binding::clear);
         }
 
     }
