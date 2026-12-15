@@ -72,6 +72,17 @@ public final class RowTokenFactory {
         return RowToken.decode(buffer, columns);
     }
 
+    /**
+     * Creates a {@link RowToken} from encoded column data.
+     *
+     * @param data the column data.
+     * @return the {@link RowToken}.
+     * @since 1.1
+     */
+    public static RowToken create(ByteBuf... data) {
+        return new RowToken(data);
+    }
+
     private RowTokenFactory() {
     }
 }

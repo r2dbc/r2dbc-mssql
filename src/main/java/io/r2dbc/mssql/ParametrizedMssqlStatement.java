@@ -16,6 +16,8 @@
 
 package io.r2dbc.mssql;
 
+import io.netty.util.ReferenceCountUtil;
+import io.netty.util.ReferenceCounted;
 import io.r2dbc.mssql.client.Client;
 import io.r2dbc.mssql.client.ConnectionContext;
 import io.r2dbc.mssql.codec.Codecs;
@@ -26,6 +28,7 @@ import io.r2dbc.mssql.message.Message;
 import io.r2dbc.mssql.message.token.AbstractDoneToken;
 import io.r2dbc.mssql.message.token.DoneInProcToken;
 import io.r2dbc.mssql.util.Assert;
+import io.r2dbc.mssql.util.Operators;
 import io.r2dbc.spi.Clob;
 import io.r2dbc.spi.Parameter;
 import io.r2dbc.spi.Statement;
@@ -35,7 +38,13 @@ import reactor.util.Logger;
 import reactor.util.Loggers;
 import reactor.util.annotation.Nullable;
 
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.NoSuchElementException;
+import java.util.Objects;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -122,7 +131,8 @@ final class ParametrizedMssqlStatement extends MssqlStatementSupport implements 
             if (this.bindings.bindings.isEmpty()) {
 
                 Flux<Message> exchange = potentiallyAttachTimeout(QueryMessageFlow.exchange(this.client, sql), this.connectionOptions, this.client, sql);
-                return exchange.windowUntil(AbstractDoneToken.class::isInstance).map(it -> DefaultMssqlResult.toResult(this.parsedQuery.getSql(), this.context, this.codecs, it, false));
+                return Operators.windowUntil(exchange, AbstractDoneToken.class::isInstance).map(it -> DefaultMssqlResult.toResult(this.parsedQuery.getSql(), this.context, this.codecs,
+                    it.doOnDiscard(ReferenceCounted.class, ReferenceCountUtil::release), false)).doOnDiscard(ReferenceCounted.class, ReferenceCountUtil::release);
             }
 
             if (this.bindings.bindings.size() == 1) {
@@ -130,8 +140,9 @@ final class ParametrizedMssqlStatement extends MssqlStatementSupport implements 
                 Binding binding = this.bindings.bindings.get(0);
                 Flux<Message> exchange = exchange(effectiveFetchSize, useGeneratedKeysClause, sql, binding);
 
-                return exchange.windowUntil(DoneInProcToken.class::isInstance).map(it -> DefaultMssqlResult.toResult(this.parsedQuery.getSql(), this.context, this.codecs, it,
-                    binding.hasOutParameters()));
+                return Operators.windowUntil(exchange, DoneInProcToken.class::isInstance).map(it -> DefaultMssqlResult.toResult(this.parsedQuery.getSql(), this.context, this.codecs,
+                    it.doOnDiscard(ReferenceCounted.class, ReferenceCountUtil::release),
+                    binding.hasOutParameters())).doOnDiscard(ReferenceCounted.class, ReferenceCountUtil::release);
             }
 
             Sinks.Many<Binding> sink = Sinks.many().unicast().onBackpressureBuffer();
@@ -143,9 +154,10 @@ final class ParametrizedMssqlStatement extends MssqlStatementSupport implements 
 
                 Flux<Message> exchange = exchange(effectiveFetchSize, useGeneratedKeysClause, sql, binding);
 
-                return exchange.doOnComplete(() -> {
+                    return Operators.windowUntil(exchange.doOnComplete(() -> {
                     tryNextBinding(iterator, sink, cancelled);
-                }).windowUntil(DoneInProcToken.class::isInstance).map(it -> DefaultMssqlResult.toResult(this.parsedQuery.getSql(), this.context, this.codecs, it, binding.hasOutParameters()));
+                    }), DoneInProcToken.class::isInstance).map(it -> DefaultMssqlResult.toResult(this.parsedQuery.getSql(), this.context, this.codecs, it.doOnDiscard(ReferenceCounted.class,
+                        ReferenceCountUtil::release), binding.hasOutParameters())).doOnDiscard(ReferenceCounted.class, ReferenceCountUtil::release);
             }).doOnSubscribe(it -> {
 
                 Binding initial = iterator.next();
@@ -155,7 +167,8 @@ final class ParametrizedMssqlStatement extends MssqlStatementSupport implements 
                     cancelled.set(true);
                     clearBindings(iterator);
                 })
-                .doOnError(e -> clearBindings(iterator));
+                .doOnError(e -> clearBindings(iterator))
+                .doOnDiscard(MssqlResult.class, result -> result.getRowsUpdated().subscribe(null, e -> LOGGER.debug(this.context.getMessage("Failed to consume a discarded result"), e)));
 
         });
     }
