@@ -55,6 +55,18 @@ class StringCodecUnitTests {
     private static final DefaultCodecs CODECS = new DefaultCodecs();
 
     @Test
+    void shouldEncodeCharArray() {
+
+        RpcParameterContext context = RpcParameterContext.in(ValueContext.character(TestCollation.SQL_LATIN1_GENERAL_CP1_CI_AS, true));
+        char[] value = "Abcd".toCharArray();
+
+        Encoded encoded = CODECS.encode(TestByteBufAllocator.TEST, context, value);
+        Arrays.fill(value, 'X');
+
+        EncodedAssert.assertThat(encoded).isEqualToHex("40 1f 09 04 d0 00 34 08 00 41 00 62 00 63 00 64 00");
+    }
+
+    @Test
     void shouldSelectVarcharMaxByUtf8ByteLength() {
 
         RpcParameterContext context = RpcParameterContext.in(ValueContext.character(TestCollation.EN_US_UTF8, true));
@@ -121,7 +133,7 @@ class StringCodecUnitTests {
 
         for (SqlServerType type : new SqlServerType[]{SqlServerType.VARCHARMAX, SqlServerType.NVARCHARMAX}) {
             String text = "Abcd";
-            for (Object value : Arrays.asList(text, Clob.from(Mono.just(text)))) {
+            for (Object value : Arrays.asList(text, text.toCharArray(), Clob.from(Mono.just(text)))) {
                 PlpEncoded encoded = (PlpEncoded) CODECS.encode(TestByteBufAllocator.TEST, context, Parameters.in(type, value));
                 boolean national = type == SqlServerType.NVARCHARMAX;
                 assertThat(encoded.getFormalType()).isEqualTo(national ? "NVARCHAR(MAX)" : "VARCHAR(MAX)");
@@ -190,6 +202,16 @@ class StringCodecUnitTests {
     }
 
     @Test
+    void shouldEncodeNullCharArray() {
+
+        Encoded encoded = CODECS.encodeNull(TestByteBufAllocator.TEST, char[].class);
+
+        assertThat(encoded.getDataType()).isEqualTo(TdsDataType.NVARCHAR);
+        assertThat(encoded.getFormalType()).isEqualTo("nvarchar(4000)");
+        EncodedAssert.assertThat(encoded).isEqualToHex("40 1f 00 00 00 00 00 ff ff");
+    }
+
+    @Test
     void shouldEncodeNull() {
 
         Encoded encoded = StringCodec.INSTANCE.encodeNull(TestByteBufAllocator.TEST);
@@ -204,6 +226,7 @@ class StringCodecUnitTests {
         TypeInformation type = builder().withMaxLength(16).withLengthStrategy(LengthStrategy.FIXEDLENTYPE).withPrecision(16).withServerType(SqlServerType.GUID).build();
 
         assertThat(StringCodec.INSTANCE.canDecode(ColumnUtil.createColumn(type), String.class)).isTrue();
+        assertThat(StringCodec.CHAR_ARRAY.canDecode(ColumnUtil.createColumn(type), char[].class)).isFalse();
     }
 
     @Test
@@ -215,6 +238,21 @@ class StringCodecUnitTests {
         String value = StringCodec.INSTANCE.decode(buffer, ColumnUtil.createColumn(type), String.class);
 
         assertThat(value).isEqualTo("C70D7BF1-E5C7-40C5-98C7-A12F7E686724");
+    }
+
+    @Test
+    void shouldDistinguishNullAndEmptyCharArrays() {
+
+        TypeInformation type = builder().withServerType(SqlServerType.VARCHAR).withLengthStrategy(LengthStrategy.USHORTLENTYPE)
+            .withMaxLength(20).withCharset(StandardCharsets.UTF_8).build();
+        ByteBuf data = TestByteBufAllocator.TEST.buffer().writeShortLE(0xffff).writeShortLE(0);
+
+        try {
+            assertThat(CODECS.decode(data, ColumnUtil.createColumn(type), char[].class)).isNull();
+            assertThat(CODECS.decode(data, ColumnUtil.createColumn(type), char[].class)).isEmpty();
+        } finally {
+            data.release();
+        }
     }
 
     @Test
@@ -261,8 +299,10 @@ class StringCodecUnitTests {
             "00 6d 00 2c 00 64 00 61 00 76 00 69 00 64 00 2e 00 6d 00 61 00 61 00 73 00 73 00 65 00 6e 00 40 00 64 00 64 00 2d 00 70 00 75 00 62 00 2e 00 63 00 6f 00 6d 00 " +
             "00 00 00 00");
 
+        char[] characters = CODECS.decode(data.duplicate(), ColumnUtil.createColumn(type), char[].class);
         String value = StringCodec.INSTANCE.decode(data, ColumnUtil.createColumn(type), String.class);
 
+        assertThat(characters).isEqualTo(value.toCharArray());
         assertThat(value).isEqualTo("leanne.ashton@dd-pub.com,david.maassen@dd-pub.com");
     }
 

@@ -32,42 +32,47 @@ import java.util.EnumSet;
 import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
 
 /**
- * Codec for character values that are represented as {@link String}.
+ * Codec for character values that are represented as {@link String} or {@code char[]}.
  *
  * <ul>
  * <li>Server types: (N)(VAR)CHAR, (N)TEXT {@link SqlServerType#GUID}</li>
- * <li>Java type: {@link String}</li>
+ * <li>Java types: {@link String}, {@code char[]}</li>
  * <li>Downcast: to {@link UUID#toString()}</li>
  * </ul>
  *
  * @author Mark Paluch
  * @author Anton Duyun
  */
-final class StringCodec extends AbstractCodec<String> {
+final class StringCodec<T> extends AbstractCodec<T> {
 
-    /**
-     * Singleton instance.
-     */
-    static final StringCodec INSTANCE = new StringCodec();
+    static final StringCodec<String> INSTANCE = new StringCodec<>(String.class, Function.identity(), Function.identity());
+
+    static final StringCodec<char[]> CHAR_ARRAY = new StringCodec<>(char[].class, String::new, String::toCharArray);
 
     private static final Set<SqlServerType> SUPPORTED_TYPES = EnumSet.of(SqlServerType.CHAR, SqlServerType.NCHAR,
         SqlServerType.VARCHAR, SqlServerType.NVARCHAR,
         SqlServerType.VARCHARMAX, SqlServerType.NVARCHARMAX,
-        SqlServerType.TEXT, SqlServerType.NTEXT,
-        SqlServerType.GUID);
+        SqlServerType.TEXT, SqlServerType.NTEXT);
 
-    private StringCodec() {
-        super(String.class);
+    private final Function<T, String> toStringValue;
+
+    private final Function<String, T> fromStringValue;
+
+    private StringCodec(Class<T> type, Function<T, String> toStringValue, Function<String, T> fromStringValue) {
+        super(type);
+        this.toStringValue = toStringValue;
+        this.fromStringValue = fromStringValue;
     }
 
     @Override
-    Encoded doEncode(ByteBufAllocator allocator, RpcParameterContext context, String value) {
+    Encoded doEncode(ByteBufAllocator allocator, RpcParameterContext context, T value) {
 
         RpcParameterContext.CharacterValueContext valueContext = context.getRequiredValueContext(RpcParameterContext.CharacterValueContext.class);
 
-        return CharacterEncoder.encodeString(allocator, context.getDirection(), context.getServerType(), valueContext, value);
+        return CharacterEncoder.encodeString(allocator, context.getDirection(), context.getServerType(), valueContext, this.toStringValue.apply(value));
     }
 
     @Override
@@ -87,11 +92,12 @@ final class StringCodec extends AbstractCodec<String> {
 
     @Override
     boolean doCanDecode(TypeInformation typeInformation) {
-        return SUPPORTED_TYPES.contains(typeInformation.getServerType());
+        SqlServerType serverType = typeInformation.getServerType();
+        return SUPPORTED_TYPES.contains(serverType) || (serverType == SqlServerType.GUID && getType() == String.class);
     }
 
     @Nullable
-    public String decode(@Nullable ByteBuf buffer, Decodable decodable, Class<? extends String> type) {
+    public T decode(@Nullable ByteBuf buffer, Decodable decodable, Class<? extends T> type) {
 
         Assert.requireNonNull(decodable, "Decodable must not be null");
         Assert.requireNonNull(type, "Type must not be null");
@@ -114,11 +120,18 @@ final class StringCodec extends AbstractCodec<String> {
 
     @Override
     @Nullable
-    String doDecode(ByteBuf buffer, Length length, TypeInformation typeInformation, Class<? extends String> valueType) {
+    T doDecode(ByteBuf buffer, Length length, TypeInformation typeInformation, Class<? extends T> valueType) {
 
         if (length.isNull()) {
             return null;
         }
+
+        String value = decodeString(buffer, length, typeInformation);
+        return value == null ? null : this.fromStringValue.apply(value);
+    }
+
+    @Nullable
+    private static String decodeString(ByteBuf buffer, Length length, TypeInformation typeInformation) {
 
         if (typeInformation.getServerType() == SqlServerType.GUID) {
 
@@ -137,7 +150,7 @@ final class StringCodec extends AbstractCodec<String> {
         String value = buffer.toString(buffer.readerIndex(), length.getLength(), charset);
         buffer.skipBytes(length.getLength());
 
-        return valueType.cast(value);
+        return value;
     }
 
 }

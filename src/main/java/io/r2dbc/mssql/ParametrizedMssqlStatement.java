@@ -248,7 +248,7 @@ final class ParametrizedMssqlStatement extends MssqlStatementSupport implements 
         boolean isIn = !(value instanceof Parameter.Out);
         Object parameterValue = value instanceof Parameter ? ((Parameter) value).getValue() : value;
         RpcParameterContext.ValueContext valueContext = null;
-        if (parameterValue instanceof CharSequence || parameterValue instanceof Clob) {
+        if (parameterValue != null && isTextualType(parameterValue.getClass())) {
             valueContext = new RpcParameterContext.CharacterValueContext(this.client.getRequiredCollation(), this.sendStringParametersAsUnicode);
         } else if (parameterValue == null && value instanceof Parameter && isTextualType(((Parameter) value).getType().getJavaType())) {
             valueContext = new RpcParameterContext.CharacterValueContext(Collation.RAW, this.sendStringParametersAsUnicode);
@@ -351,7 +351,7 @@ final class ParametrizedMssqlStatement extends MssqlStatementSupport implements 
     }
 
     private static boolean isTextualType(Class<?> type) {
-        return type == String.class || Clob.class.isAssignableFrom(type);
+        return type == String.class || type == char[].class || Clob.class.isAssignableFrom(type);
     }
 
     /**

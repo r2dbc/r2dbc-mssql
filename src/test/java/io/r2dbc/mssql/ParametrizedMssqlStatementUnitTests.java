@@ -31,6 +31,7 @@ import io.r2dbc.mssql.message.type.TdsDataType;
 import io.r2dbc.mssql.util.TestByteBufAllocator;
 import io.r2dbc.mssql.util.Types;
 import io.r2dbc.spi.Parameters;
+import io.r2dbc.spi.R2dbcType;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -56,6 +57,20 @@ class ParametrizedMssqlStatementUnitTests {
     PreparedStatementCache statementCache = new IndefinitePreparedStatementCache();
 
     ConnectionOptions connectionOptions = new ConnectionOptions(sql -> true, new DefaultCodecs(), this.statementCache, true);
+
+    @Test
+    void shouldBindCharArrays() {
+
+        ParametrizedMssqlStatement statement = new ParametrizedMssqlStatement(TestClient.NO_OP, this.connectionOptions, "SELECT @plain, @v, @n, @empty");
+
+        statement.bind("plain", "aaaa".toCharArray())
+            .bind("v", Parameters.in(R2dbcType.VARCHAR, "aaaa".toCharArray()))
+            .bind("n", Parameters.in(R2dbcType.NVARCHAR, "aaaa".toCharArray()))
+            .bindNull("empty", char[].class);
+
+        Binding binding = statement.getBindings().first();
+        assertThat(binding.getFormalParameters()).isEqualTo("@plain nvarchar(4000),@v varchar(8000),@n nvarchar(4000),@empty nvarchar(4000)");
+    }
 
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
