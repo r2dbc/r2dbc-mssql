@@ -23,17 +23,19 @@ import io.netty.buffer.Unpooled;
 import io.r2dbc.mssql.codec.RpcParameterContext.CharacterValueContext;
 import io.r2dbc.mssql.message.tds.Encode;
 import io.r2dbc.mssql.message.tds.ServerCharset;
-import io.r2dbc.mssql.message.type.*;
+import io.r2dbc.mssql.message.type.Collation;
+import io.r2dbc.mssql.message.type.Length;
+import io.r2dbc.mssql.message.type.SqlServerType;
+import io.r2dbc.mssql.message.type.TdsDataType;
+import io.r2dbc.mssql.message.type.TypeUtils;
 import io.r2dbc.spi.Clob;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.util.annotation.Nullable;
 
 import java.nio.CharBuffer;
-import java.util.function.Function;
+import java.nio.charset.StandardCharsets;
 import java.util.function.Supplier;
-
-import static io.r2dbc.mssql.message.type.SqlServerType.Category.NCHARACTER;
 
 /**
  * Basic {@link CharSequence} encoding utilities.
@@ -60,35 +62,49 @@ class CharacterEncoder {
      */
     static Encoded encodeNull(SqlServerType serverType) {
 
-        if (isNational(serverType)) {
-            return new VarcharEncoded(TdsDataType.NVARCHAR, () -> Unpooled.wrappedBuffer(NULL));
+        if (useUnicode(serverType, true)) {
+            return new NvarcharEncoded(TdsDataType.NVARCHAR, () -> Unpooled.wrappedBuffer(NULL));
         }
 
-        return new NvarcharEncoded(TdsDataType.NVARCHAR, () -> Unpooled.wrappedBuffer(NULL));
+        return new VarcharEncoded(TdsDataType.BIGVARCHAR, () -> Unpooled.wrappedBuffer(NULL));
     }
 
-    /**
-     * Encode a {@link CharSequence} to {@code VARCHAR} or {@code NVARCHAR} depending on {@code sendStringParametersAsUnicode}.
-     *
-     * @return the {@link Encoded} {@link CharSequence}.
-     */
-    static Encoded encodeBigVarchar(ByteBufAllocator allocator, RpcDirection direction, @Nullable SqlServerType serverType, Collation collation, boolean sendStringParametersAsUnicode,
-                                    @Nullable CharSequence value) {
+    static Encoded encodeString(ByteBufAllocator allocator, RpcDirection direction, @Nullable SqlServerType serverType, CharacterValueContext context, String value) {
 
-        int initialCapacity = (value != null ? value.length() * 2 : 0) + 7;
-        Function<Boolean, ByteBuf> encoder = unicode -> {
+        boolean unicode = useUnicode(serverType, context.isSendStringParametersAsUnicode());
+        Collation collation = context.getCollation();
 
+        if (direction == RpcDirection.OUT || serverType == SqlServerType.VARCHARMAX || serverType == SqlServerType.NVARCHARMAX || exceedsBigVarchar(value, unicode, collation)) {
+            return encodePlp(allocator, unicode, context, value);
+        }
 
+        int initialCapacity = value.length() * 2 + 9;
+        Supplier<ByteBuf> encoder = () -> {
             ByteBuf buffer = allocator.buffer(initialCapacity);
             encodeBigVarchar(buffer, direction, collation, unicode, value);
             return buffer;
         };
 
-        if (isNational(serverType) || sendStringParametersAsUnicode) {
-            return new NvarcharEncoded(TdsDataType.NVARCHAR, () -> encoder.apply(true));
+        if (unicode) {
+            return new NvarcharEncoded(TdsDataType.NVARCHAR, encoder);
         }
 
-        return new VarcharEncoded(TdsDataType.BIGVARCHAR, Encoded.ofLengthAware(initialCapacity, i -> encoder.apply(false)));
+        return new VarcharEncoded(TdsDataType.BIGVARCHAR, Encoded.ofLengthAware(initialCapacity, i -> encoder.get()));
+    }
+
+    private static boolean exceedsBigVarchar(String value, boolean unicode, Collation collation) {
+
+        int limit = TypeUtils.SHORT_VARTYPE_MAX_BYTES;
+        if (unicode) {
+            return value.length() > limit / 2;
+        }
+        if (value.length() > limit * 2) {
+            return true;
+        }
+        if (StandardCharsets.UTF_8.equals(collation.getCharset())) {
+            return ByteBufUtil.utf8Bytes(value) > limit;
+        }
+        return value.length() > limit / 2 && value.getBytes(collation.getCharset()).length > limit;
     }
 
     /**
@@ -178,35 +194,44 @@ class CharacterEncoder {
         return buffer;
     }
 
-    static Encoded encodePlp(ByteBufAllocator allocator, @Nullable SqlServerType serverType, CharacterValueContext valueContext, CharSequence value) {
+    private static Encoded encodePlp(ByteBufAllocator allocator, boolean unicode, CharacterValueContext valueContext, CharSequence value) {
 
-        Flux<ByteBuf> binaryStream = Flux.just(value).map(it -> {
-            return encodeCharSequence(allocator, isNational(serverType), valueContext, it);
-        });
+        SqlServerType type = unicode ? SqlServerType.NVARCHARMAX : SqlServerType.VARCHARMAX;
+        Flux<ByteBuf> binaryStream = Flux.just(value).map(it -> encodeCharSequence(allocator, unicode, valueContext, it));
 
-        return new PlpEncodedCharacters(getPlpType(serverType, valueContext), valueContext.getCollation(), allocator, binaryStream, () -> {
+        return new PlpEncodedCharacters(type, valueContext.getCollation(), allocator, binaryStream, () -> {
         });
     }
 
-    private static boolean isNational(@Nullable SqlServerType serverType) {
-        return serverType != null && serverType.getCategory() == NCHARACTER;
+    private static boolean useUnicode(@Nullable SqlServerType serverType, boolean defaultUnicode) {
+
+        if (serverType == null) {
+            return defaultUnicode;
+        }
+
+        switch (serverType.getCategory()) {
+            case NCHARACTER:
+            case LONG_NCHARACTER:
+                return true;
+            case CHARACTER:
+            case LONG_CHARACTER:
+                return false;
+            default:
+                return defaultUnicode;
+        }
     }
 
     static Encoded encodePlp(ByteBufAllocator allocator, @Nullable SqlServerType serverType, CharacterValueContext valueContext, Clob value) {
 
-        Flux<ByteBuf> binaryStream = Flux.from(value.stream()).map(it -> {
-            return encodeCharSequence(allocator, isNational(serverType), valueContext, it);
-        });
+        boolean unicode = useUnicode(serverType, valueContext.isSendStringParametersAsUnicode());
+        SqlServerType type = unicode ? SqlServerType.NVARCHARMAX : SqlServerType.VARCHARMAX;
+        Flux<ByteBuf> binaryStream = Flux.from(value.stream()).map(it -> encodeCharSequence(allocator, unicode, valueContext, it));
 
-        return new PlpEncodedCharacters(getPlpType(serverType, valueContext), valueContext.getCollation(), allocator, binaryStream, () -> Mono.from(value.discard()).toFuture());
+        return new PlpEncodedCharacters(type, valueContext.getCollation(), allocator, binaryStream, () -> Mono.from(value.discard()).toFuture());
     }
 
-    private static SqlServerType getPlpType(@Nullable SqlServerType serverType, CharacterValueContext valueContext) {
-        return isNational(serverType) || valueContext.isSendStringParametersAsUnicode() ? SqlServerType.NVARCHARMAX : SqlServerType.VARCHARMAX;
-    }
-
-    private static ByteBuf encodeCharSequence(ByteBufAllocator allocator, boolean isNational, CharacterValueContext valueContext, CharSequence it) {
-        return ByteBufUtil.encodeString(allocator, CharBuffer.wrap(it), isNational || valueContext.isSendStringParametersAsUnicode() ? ServerCharset.UNICODE.charset() :
+    private static ByteBuf encodeCharSequence(ByteBufAllocator allocator, boolean unicode, CharacterValueContext valueContext, CharSequence it) {
+        return ByteBufUtil.encodeString(allocator, CharBuffer.wrap(it), unicode ? ServerCharset.UNICODE.charset() :
                 valueContext.getCollation().getCharset());
     }
 
@@ -230,7 +255,7 @@ class CharacterEncoder {
         private static final String FORMAL_TYPE = SqlServerType.VARCHAR + "(" + TypeUtils.SHORT_VARTYPE_MAX_BYTES + ")";
 
         VarcharEncoded(TdsDataType dataType, Supplier<ByteBuf> value) {
-            super(dataType, SqlServerType.NVARCHAR, value);
+            super(dataType, SqlServerType.VARCHAR, value);
         }
 
         @Override

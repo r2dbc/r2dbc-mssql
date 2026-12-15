@@ -27,10 +27,12 @@ import io.r2dbc.mssql.codec.RpcParameterContext;
 import io.r2dbc.mssql.message.Message;
 import io.r2dbc.mssql.message.token.AbstractDoneToken;
 import io.r2dbc.mssql.message.token.DoneInProcToken;
+import io.r2dbc.mssql.message.type.Collation;
 import io.r2dbc.mssql.util.Assert;
 import io.r2dbc.mssql.util.Operators;
 import io.r2dbc.spi.Clob;
 import io.r2dbc.spi.Parameter;
+import io.r2dbc.spi.Parameters;
 import io.r2dbc.spi.Statement;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Sinks;
@@ -244,11 +246,15 @@ final class ParametrizedMssqlStatement extends MssqlStatementSupport implements 
         Assert.isInstanceOf(String.class, identifier, "identifier must be a String");
 
         boolean isIn = !(value instanceof Parameter.Out);
-        RpcParameterContext parameterContext = createContext(isIn, null);
-        if (isTextual(value) || (value instanceof Parameter && isTextual(((Parameter) value).getValue()))) {
-            parameterContext = createContext(isIn, new RpcParameterContext.CharacterValueContext(this.client.getRequiredCollation(), this.sendStringParametersAsUnicode));
+        Object parameterValue = value instanceof Parameter ? ((Parameter) value).getValue() : value;
+        RpcParameterContext.ValueContext valueContext = null;
+        if (parameterValue instanceof CharSequence || parameterValue instanceof Clob) {
+            valueContext = new RpcParameterContext.CharacterValueContext(this.client.getRequiredCollation(), this.sendStringParametersAsUnicode);
+        } else if (parameterValue == null && value instanceof Parameter && isTextualType(((Parameter) value).getType().getJavaType())) {
+            valueContext = new RpcParameterContext.CharacterValueContext(Collation.RAW, this.sendStringParametersAsUnicode);
         }
 
+        RpcParameterContext parameterContext = createContext(isIn, valueContext);
         Encoded encoded = this.codecs.encode(this.client.getByteBufAllocator(), parameterContext, value);
 
         addBinding(getParameterName(identifier), isIn ? RpcDirection.IN : RpcDirection.OUT, encoded);
@@ -273,6 +279,10 @@ final class ParametrizedMssqlStatement extends MssqlStatementSupport implements 
 
         if (this.executed) {
             throw new IllegalStateException("Statement was already executed");
+        }
+
+        if (isTextualType(type)) {
+            return bind(identifier, Parameters.in(type));
         }
 
         Encoded encoded = this.codecs.encodeNull(this.client.getByteBufAllocator(), type);
@@ -340,8 +350,8 @@ final class ParametrizedMssqlStatement extends MssqlStatementSupport implements 
         return sql.lastIndexOf('@') != -1;
     }
 
-    private static boolean isTextual(@Nullable Object value) {
-        return value instanceof CharSequence || value instanceof Clob;
+    private static boolean isTextualType(Class<?> type) {
+        return type == String.class || Clob.class.isAssignableFrom(type);
     }
 
     /**

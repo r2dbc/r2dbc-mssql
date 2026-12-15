@@ -19,7 +19,11 @@ package io.r2dbc.mssql.codec;
 import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufAllocator;
 import io.r2dbc.mssql.message.tds.PlpBuffer;
-import io.r2dbc.mssql.message.type.*;
+import io.r2dbc.mssql.message.type.Length;
+import io.r2dbc.mssql.message.type.LengthStrategy;
+import io.r2dbc.mssql.message.type.PlpLength;
+import io.r2dbc.mssql.message.type.SqlServerType;
+import io.r2dbc.mssql.message.type.TypeInformation;
 import io.r2dbc.mssql.util.Assert;
 import reactor.util.annotation.Nullable;
 
@@ -63,13 +67,7 @@ final class StringCodec extends AbstractCodec<String> {
 
         RpcParameterContext.CharacterValueContext valueContext = context.getRequiredValueContext(RpcParameterContext.CharacterValueContext.class);
 
-        SqlServerType serverType = context.getServerType();
-
-        if (exceedsBigVarchar(context.getDirection(), value) || serverType == SqlServerType.VARCHARMAX || serverType == SqlServerType.NVARCHARMAX) {
-            return CharacterEncoder.encodePlp(allocator, serverType, valueContext, value);
-        }
-
-        return CharacterEncoder.encodeBigVarchar(allocator, context.getDirection(), serverType, valueContext.getCollation(), valueContext.isSendStringParametersAsUnicode(), value);
+        return CharacterEncoder.encodeString(allocator, context.getDirection(), context.getServerType(), valueContext, value);
     }
 
     @Override
@@ -140,15 +138,6 @@ final class StringCodec extends AbstractCodec<String> {
         buffer.skipBytes(length.getLength());
 
         return valueType.cast(value);
-    }
-
-    static boolean exceedsBigVarchar(RpcDirection direction, String value) {
-
-        int valueLength = (value.length() * 2);
-        boolean isShortValue = valueLength <= TypeUtils.SHORT_VARTYPE_MAX_BYTES;
-
-        // Use PLP encoding on Yukon and later with long values and OUT parameters
-        return (!isShortValue || direction == RpcDirection.OUT);
     }
 
 }

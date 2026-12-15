@@ -620,10 +620,10 @@ public final class MssqlConnectionConfiguration {
         }
 
         /**
-         * Configure whether to send character data as unicode (NVARCHAR, NCHAR, NTEXT) or whether to use the database encoding. Enabled by default. If disabled, {@link CharSequence} data is sent
-         * using the database-specific collation such as ASCII/MBCS instead of Unicode.
+         * Configure whether to send inferred string and CLOB parameters as unicode (default) or use the database encoding.
+         * Explicit character types take precedence.
          *
-         * @param sendStringParametersAsUnicode {@literal true} to send character data as unicode (NVARCHAR, NCHAR, NTEXT) or whether to use the database encoding. Enabled by default.
+         * @param sendStringParametersAsUnicode {@literal true} to use unicode, {@literal false} to use the database encoding.
          * @return this {@link Builder}
          */
         public Builder sendStringParametersAsUnicode(boolean sendStringParametersAsUnicode) {
