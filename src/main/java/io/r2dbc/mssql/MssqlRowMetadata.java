@@ -23,7 +23,11 @@ import io.r2dbc.mssql.util.Assert;
 import io.r2dbc.spi.RowMetadata;
 import reactor.util.annotation.Nullable;
 
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 
 /**
  * Microsoft SQL Server-specific {@link RowMetadata}.
@@ -72,6 +76,7 @@ final class MssqlRowMetadata extends NamedCollectionSupport<Column> implements R
 
     @Override
     public MssqlColumnMetadata getColumnMetadata(String identifier) {
+        Assert.notNull(identifier, "identifier must not be null");
         if (this.metadataCache == null) {
             this.metadataCache = new HashMap<>();
         }

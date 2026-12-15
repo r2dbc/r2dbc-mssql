@@ -35,6 +35,8 @@ import java.util.NoSuchElementException;
 import static io.r2dbc.mssql.message.type.TypeInformation.builder;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
+import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
+import static org.assertj.core.api.Assertions.assertThatNoException;
 
 /**
  * Unit tests for {@link MssqlRowMetadata}.
@@ -108,6 +110,13 @@ class MssqlRowMetadataUnitTests {
     @Test
     void shouldReturnMetadataForAllColumns() {
         assertThat(this.rowMetadata.getColumnMetadatas()).hasSize(1);
+    }
+
+    @Test
+    void shouldThrowCorrectException() {
+
+        assertThatIllegalArgumentException().isThrownBy(() -> this.rowMetadata.getColumnMetadata(null));
+        assertThatNoException().isThrownBy(() -> this.rowMetadata.contains(null));
     }
 
 }
