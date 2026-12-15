@@ -30,6 +30,7 @@ import java.util.Arrays;
 import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 
 /**
  * Unit tests for {@link MssqlReturnValues}.
@@ -51,6 +52,11 @@ class MssqlReturnValuesUnitTests {
     ReturnValue second = new ReturnValue(17, "@Second", 0, this.integer, this.data2);
 
     MssqlReturnValues returnValues = MssqlReturnValues.toReturnValues(new DefaultCodecs(), Arrays.asList(this.first, this.second));
+
+    @Test
+    void shouldRejectNullParameterName() {
+        assertThatIllegalArgumentException().isThrownBy(() -> this.returnValues.getMetadata().getParameterMetadata(null));
+    }
 
     @Test
     void metadataShouldReportColumnNames() {

@@ -36,8 +36,14 @@ import java.time.Duration;
 import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.mockito.Mockito.*;
+import static org.mockito.Mockito.atLeast;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
+import static org.mockito.Mockito.when;
 
 /**
  * Unit tests for {@link MssqlConnection}.
@@ -156,6 +162,16 @@ class MssqlConnectionUnitTests {
         verify(clientMock, times(2)).getTransactionStatus();
         verify(clientMock, atLeast(1)).getContext();
         verifyNoMoreInteractions(clientMock);
+    }
+
+    @Test
+    void shouldRejectNullArgumentsBeforeSubscription() {
+
+        MssqlConnection connection = new MssqlConnection(TestClient.NO_OP, metadata, conectionOptions);
+
+        assertThatIllegalArgumentException().isThrownBy(() -> connection.releaseSavepoint(null));
+        assertThatIllegalArgumentException().isThrownBy(() -> connection.validate(null));
+        assertThatIllegalArgumentException().isThrownBy(() -> connection.beginTransaction(null));
     }
 
     @Test

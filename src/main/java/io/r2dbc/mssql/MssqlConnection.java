@@ -94,6 +94,8 @@ public final class MssqlConnection implements Connection {
     @Override
     public Mono<Void> beginTransaction(TransactionDefinition transactionDefinition) {
 
+        Assert.requireNonNull(transactionDefinition, "Transaction definition must not be null");
+
         return useTransactionStatus(tx -> {
 
             if (tx == TransactionStatus.STARTED) {
@@ -239,6 +241,8 @@ public final class MssqlConnection implements Connection {
 
     @Override
     public Mono<Void> releaseSavepoint(String name) {
+
+        Assert.requireNonNull(name, "Savepoint name must not be null");
         return Mono.empty();
     }
 
@@ -366,6 +370,8 @@ public final class MssqlConnection implements Connection {
 
     @Override
     public Mono<Boolean> validate(ValidationDepth depth) {
+
+        Assert.requireNonNull(depth, "Validation depth must not be null");
 
         if (depth == ValidationDepth.LOCAL) {
             return Mono.fromSupplier(this.client::isConnected);

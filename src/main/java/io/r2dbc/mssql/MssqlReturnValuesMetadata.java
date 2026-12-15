@@ -71,6 +71,7 @@ final class MssqlReturnValuesMetadata extends NamedCollectionSupport<ReturnValue
 
     @Override
     public MssqlColumnMetadata getParameterMetadata(String identifier) {
+        Assert.requireNonNull(identifier, "Identifier must not be null");
         if (this.metadataCache == null) {
             this.metadataCache = new HashMap<>();
         }

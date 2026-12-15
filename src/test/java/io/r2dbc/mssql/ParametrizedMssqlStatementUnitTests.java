@@ -44,6 +44,7 @@ import java.util.NoSuchElementException;
 import static io.r2dbc.mssql.ParametrizedMssqlStatement.ParsedQuery;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
+import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 
 /**
  * Unit tests for {@link ParametrizedMssqlStatement}.
@@ -92,6 +93,14 @@ class ParametrizedMssqlStatementUnitTests {
         assertThat(variables).hasSize(2);
         assertThat(variables.get(0)).isEqualTo(new ParsedParameter("p1", 25));
         assertThat(variables.get(1)).isEqualTo(new ParsedParameter("foo_bar", 31));
+    }
+
+    @Test
+    void shouldRejectNullGeneratedColumn() {
+
+        ParametrizedMssqlStatement statement = new ParametrizedMssqlStatement(TestClient.NO_OP, this.connectionOptions, "INSERT INTO foo VALUES (@id)");
+
+        assertThatIllegalArgumentException().isThrownBy(() -> statement.returnGeneratedValues("id", null));
     }
 
     @Test
