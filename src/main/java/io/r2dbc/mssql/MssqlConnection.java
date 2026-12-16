@@ -220,6 +220,10 @@ public final class MssqlConnection implements Connection {
 
             logger.debug(this.context.getMessage("Creating savepoint [{}] for transaction with status [{}]"), nameToUse, tx);
 
+            if (tx == TransactionStatus.STARTED) {
+                return exchange("SAVE TRAN " + nameToUse + ";");
+            }
+
             if (this.autoCommit) {
                 logger.debug(this.context.getMessage("Setting auto-commit mode to [false]"));
             }

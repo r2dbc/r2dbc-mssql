@@ -241,8 +241,8 @@ class MssqlConnectionUnitTests {
     void shouldCreateSavepointFromExplicitTransaction() {
 
         TestClient client =
-                TestClient.builder().withTransactionStatus(TransactionStatus.STARTED).expectRequest(SqlBatch.create(1, TransactionDescriptor.empty(), "SET IMPLICIT_TRANSACTIONS ON; IF @@TRANCOUNT = 0 " +
-                        "BEGIN BEGIN TRAN IF @@TRANCOUNT = 2 COMMIT TRAN END SAVE TRAN foo;")).thenRespond(DoneToken.create(0)).build();
+            TestClient.builder().withTransactionStatus(TransactionStatus.STARTED).expectRequest(SqlBatch.create(1, TransactionDescriptor.empty(), "SAVE TRAN foo;"))
+                .thenRespond(DoneToken.create(0)).build();
 
         MssqlConnection connection = new MssqlConnection(client, metadata, conectionOptions);
 

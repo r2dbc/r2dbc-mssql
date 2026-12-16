@@ -87,12 +87,18 @@ class TransactionIntegrationTests extends IntegrationTestSupport {
             .as(StepVerifier::create)
             .verifyComplete();
 
+        assertThat(connection.isAutoCommit()).isTrue();
+        getImplicitTransactions().as(StepVerifier::create).expectNext(false).verifyComplete();
+        assertNoActiveTransaction();
+
         Flux.from(connection.createStatement("SELECT COUNT(*) FROM r2dbc_example /* after-tx */")
             .execute())
             .flatMap(result -> result.map((row, rowMetadata) -> row.get(0, Integer.class)))
             .as(StepVerifier::create)
             .expectNext(2)
             .verifyComplete();
+
+        assertNoActiveTransaction();
     }
 
     @Test
@@ -110,6 +116,7 @@ class TransactionIntegrationTests extends IntegrationTestSupport {
                 .bind(0, 2).bind(1, "Hank").bind(2, "Schrader").execute())
                 .flatMap(Result::getRowsUpdated))
             .concatWith(connection.rollbackTransactionToSavepoint("savepoint.1"))
+            .concatWith(connection.releaseSavepoint("savepoint.1"))
             .concatWith(Flux.from(connection.createStatement("SELECT COUNT(*) FROM r2dbc_example /* in-tx */")
                     .execute())
                 .flatMap(result -> result.map((row, rowMetadata) -> row.get(0, Integer.class))))
@@ -123,6 +130,9 @@ class TransactionIntegrationTests extends IntegrationTestSupport {
             .expectNext(1).as("SELECT COUNT(*) after ROLLBACK TO SAVEPOINT")
             .expectNext(1).as("SELECT COUNT(*) after COMMIT")
             .verifyComplete();
+
+        assertThat(connection.isAutoCommit()).isTrue();
+        assertNoActiveTransaction();
     }
 
     @Test
@@ -280,11 +290,6 @@ class TransactionIntegrationTests extends IntegrationTestSupport {
             .verifyComplete();
     }
 
-    private Flux<Integer> getTransactionCount() {
-        return connection.createStatement("SELECT @@TRANCOUNT").execute()
-            .flatMap(it -> it.map((row, rowMetadata) -> row.get(0, Integer.class)));
-    }
-
     @Test
     void shouldRestoreAutoCommitAfterExtendedTx() {
 
@@ -423,5 +428,17 @@ class TransactionIntegrationTests extends IntegrationTestSupport {
                 .execute().flatMap(MssqlResult::getRowsUpdated).then())
             .as(StepVerifier::create)
             .verifyComplete();
+    }
+
+    private void assertNoActiveTransaction() {
+        getTransactionCount()
+            .as(StepVerifier::create)
+            .expectNext(0)
+            .verifyComplete();
+    }
+
+    private Flux<Integer> getTransactionCount() {
+        return connection.createStatement("SELECT @@TRANCOUNT").execute()
+            .flatMap(it -> it.map((row, rowMetadata) -> row.get(0, Integer.class)));
     }
 }
