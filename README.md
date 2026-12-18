@@ -350,12 +350,12 @@ Running the JMH benchmarks builds and runs the benchmarks without running tests.
  $ ./mvnw clean install -Pjmh
 ```
 
-## Staging to Maven Central
+## Publishing to Maven Central
 
-To stage a release to Maven Central, you need to create a release tag (release version) that contains the desired state
-and version numbers (
-`mvn versions:set versions:commit -q -o -DgenerateBackupPoms=false -DnewVersion=x.y.z.(RELEASE|Mnnn|RCnnn`) and
-force-push it to the `release` branch. This push will trigger a Maven staging build.
+Set the project version to `x.y.z.RELEASE` and push the matching `vx.y.z.RELEASE` tag to publish to Maven Central.
+Pushing to the `release` branch also triggers publication and supports milestone and release candidate versions.
+
+Use the [R2DBC PGP public keys](https://r2dbc.io/gpg-keys/) to verify artifact signatures.
 
 ## License
 

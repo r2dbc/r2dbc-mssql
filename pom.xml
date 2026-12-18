@@ -432,12 +432,12 @@
             <plugin>
                 <groupId>org.sonatype.central</groupId>
                 <artifactId>central-publishing-maven-plugin</artifactId>
-                <version>0.11.0</version>
+                <version>0.12.0</version>
                 <extensions>true</extensions>
                 <configuration>
                     <autoPublish>true</autoPublish>
                     <deploymentName>R2DBC MSSQL ${project.version}</deploymentName>
-                    <publishingServerId>central</publishingServerId>
+                    <publishingServerId>sonatype-central</publishingServerId>
                 </configuration>
             </plugin>
         </plugins>
@@ -591,19 +591,19 @@
                                         <goal>sign</goal>
                                     </goals>
                                     <configuration>
-                                        <gpgArguments>
-                                            <arg>--pinentry-mode</arg>
-                                            <arg>loopback</arg>
-                                        </gpgArguments>
+                                        <bestPractices>true</bestPractices>
                                     </configuration>
                                 </execution>
                             </executions>
                         </plugin>
+
                     </plugins>
+
                 </pluginManagement>
 
                 <plugins>
-                    <plugin>
+
+                <plugin>
                         <groupId>org.apache.maven.plugins</groupId>
                         <artifactId>maven-gpg-plugin</artifactId>
                     </plugin>
@@ -612,9 +612,13 @@
                         <groupId>org.sonatype.central</groupId>
                         <artifactId>central-publishing-maven-plugin</artifactId>
                     </plugin>
+
                 </plugins>
+
             </build>
+
         </profile>
+
     </profiles>
 
 </project>
