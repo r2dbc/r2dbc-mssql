@@ -71,6 +71,29 @@ class SessionRestorationIntegrationTests extends IntegrationTestSupport {
     }
 
     @Test
+    void shouldRestoreIsolationBeforeStartingRecoveryTransaction() {
+
+        session.beginTransaction(IsolationLevel.SERIALIZABLE)
+            .thenMany(session.createStatement("RAISERROR ('failed', 16, 1); ROLLBACK TRANSACTION").execute())
+            .concatMap(Result::getRowsUpdated, 1)
+            .then(Mono.<Void>error(new AssertionError("Expected statement failure")))
+            .onErrorResume(R2dbcException.class, error -> session.beginTransaction(session.getTransactionIsolationLevel()))
+            .thenMany(session.createStatement("SELECT transaction_isolation_level FROM sys.dm_exec_sessions WHERE session_id = @@SPID").execute())
+            .concatMap(result -> result.map((row, metadata) -> row.get(0, Integer.class)))
+            .as(StepVerifier::create).expectNext(2).expectComplete().verify(Duration.ofSeconds(5));
+    }
+
+    @Test
+    void shouldPreserveLockTimeoutSetAfterRollback() {
+
+        beginWithOverrides()
+            .thenMany(session.createStatement("ROLLBACK TRANSACTION; SET LOCK_TIMEOUT 3000").execute())
+            .concatMap(Result::getRowsUpdated)
+            .then(getLockTimeout())
+            .as(StepVerifier::create).expectNext(3000).expectComplete().verify(Duration.ofSeconds(4));
+    }
+
+    @Test
     void shouldDeferRestorationUntilReplacementTransactionEnds() {
 
         beginWithOverrides()
@@ -81,6 +104,24 @@ class SessionRestorationIntegrationTests extends IntegrationTestSupport {
 
         session.rollbackTransaction().as(StepVerifier::create).verifyComplete();
         assertSessionDefaults();
+    }
+
+    @Test
+    void shouldPreserveSettingsAfterRollbackWhenResultIsCancelled() {
+
+        session.beginTransaction(MssqlTransactionDefinition.from(IsolationLevel.SERIALIZABLE).lockTimeout(Duration.ofSeconds(1)))
+            .thenMany(session.createStatement("SELECT 17; ROLLBACK TRANSACTION; SET TRANSACTION ISOLATION LEVEL REPEATABLE READ; SET LOCK_TIMEOUT 3000").execute())
+            .concatMap(result -> result.map((row, metadata) -> row.get(0, Integer.class)), 1)
+            .take(1)
+            .as(StepVerifier::create).expectNext(17).verifyComplete();
+
+        Integer timeout = getLockTimeout().block(Duration.ofSeconds(4));
+        Integer isolation = session.createStatement("SELECT transaction_isolation_level FROM sys.dm_exec_sessions WHERE session_id = @@SPID")
+            .execute().concatMap(result -> result.map((row, metadata) -> row.get(0, Integer.class))).single().block(Duration.ofSeconds(4));
+
+        assertThat(timeout).isEqualTo(3000);
+        assertThat(isolation).isEqualTo(3);
+        assertThat(session.getTransactionIsolationLevel()).isEqualTo(IsolationLevel.REPEATABLE_READ);
     }
 
     @Test

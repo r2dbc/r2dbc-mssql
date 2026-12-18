@@ -18,6 +18,7 @@ package io.r2dbc.mssql;
 
 import io.r2dbc.mssql.util.IntegrationTestSupport;
 import io.r2dbc.spi.ColumnMetadata;
+import io.r2dbc.spi.R2dbcException;
 import io.r2dbc.spi.Result;
 import org.junit.jupiter.api.Test;
 import reactor.core.publisher.Flux;
@@ -27,7 +28,10 @@ import reactor.util.function.Tuples;
 
 import java.time.Duration;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -38,6 +42,52 @@ import static org.assertj.core.api.Assertions.assertThat;
  * @author Mark Paluch
  */
 class ConcurrentAccessIntegrationTests extends IntegrationTestSupport {
+
+    @Test
+    void shouldNotLeaveAnInsertedRowAfterQueuedTimeout() throws Exception {
+
+        MssqlConnection session = connectionFactory.create().block(Duration.ofSeconds(5));
+        try {
+            session.createStatement("CREATE TABLE #writes (id int); SET XACT_ABORT ON").execute()
+                .concatMap(Result::getRowsUpdated).then(session.beginTransaction()).block(Duration.ofSeconds(5));
+
+            CompletableFuture<List<Long>> inserts = session.createStatement("IF @id = 1 WAITFOR DELAY '00:00:04'; ELSE INSERT INTO #writes VALUES (@id)")
+                .bind("id", 1).add().bind("id", 2).execute().collectList().flatMapMany(Flux::fromIterable)
+                .concatMap(result -> result.getRowsUpdated().onErrorReturn(R2dbcException.class, -1L), 1)
+                .collectList().toFuture();
+
+            Thread.sleep(250);
+            session.setStatementTimeout(Duration.ofMillis(200)).block();
+            session.createStatement("SELECT 17").execute().flatMap(Result::getRowsUpdated)
+                .then().onErrorResume(error -> Mono.empty()).block(Duration.ofSeconds(2));
+            session.setStatementTimeout(Duration.ZERO).block();
+            inserts.get(6, TimeUnit.SECONDS);
+
+            String state = session.createStatement("SELECT CONCAT(@@TRANCOUNT, '/', (SELECT COUNT(*) FROM #writes))").execute()
+                .flatMap(result -> result.map((row, metadata) -> row.get(0, String.class))).blockLast();
+
+            assertThat(state).endsWith("/0");
+        } finally {
+            session.close().block(Duration.ofSeconds(5));
+        }
+    }
+
+    @Test
+    void shouldCompleteSetterRequestedWhileConsumingBindings() {
+
+        MssqlConnection session = connectionFactory.create().block(Duration.ofSeconds(5));
+        try {
+            session.createStatement("CREATE TABLE #nested (id int)").execute()
+                .concatMap(Result::getRowsUpdated)
+                .thenMany(session.createStatement("INSERT INTO #nested VALUES (@id)")
+                    .bind("id", 1).add().bind("id", 2).execute())
+                .concatMap(result -> result.getRowsUpdated()
+                    .flatMap(count -> session.setLockWaitTimeout(Duration.ofSeconds(1)).thenReturn(count)), 0)
+                .as(StepVerifier::create).expectNext(1L, 1L).expectComplete().verify(Duration.ofSeconds(3));
+        } finally {
+            session.close().block(Duration.ofSeconds(5));
+        }
+    }
 
     @Test
     void shouldFinishAllBindingsBeforeQueuedRollback() {

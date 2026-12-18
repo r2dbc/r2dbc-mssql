@@ -26,11 +26,15 @@ import io.r2dbc.mssql.message.Message;
 import io.r2dbc.mssql.message.header.Header;
 import io.r2dbc.mssql.message.header.Type;
 import io.r2dbc.mssql.message.token.AbstractDoneToken;
+import io.r2dbc.mssql.message.token.DoneToken;
+import io.r2dbc.mssql.message.token.ErrorToken;
 import io.r2dbc.mssql.message.token.SqlBatch;
 import io.r2dbc.mssql.util.IntegrationTestSupport;
 import io.r2dbc.spi.Blob;
+import io.r2dbc.spi.R2dbcException;
 import io.r2dbc.spi.R2dbcNonTransientResourceException;
 import io.r2dbc.spi.Result;
+import io.r2dbc.spi.Statement;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -85,6 +89,58 @@ class ReactorNettyClientIntegrationTests extends IntegrationTestSupport {
     @AfterEach
     void tearDown() {
         Mono.from(r2dbcConnection.close()).subscribe();
+    }
+
+    @Test
+    void shouldFinishExecutingBindingsWhenCleanupFails() {
+
+        Mono.from(this.r2dbcConnection.beginTransaction()).block(Duration.ofSeconds(5));
+        registerCleanup("THROW 50001, 'Cleanup failed', 1;");
+
+        Statement statement = this.r2dbcConnection.createStatement("SELECT @id; RAISERROR ('Statement failed', 16, 1); ROLLBACK TRANSACTION")
+            .bind("id", 1).add().bind("id", 2);
+
+        Flux.from(statement.execute())
+            .concatMap(result -> Flux.from(result.getRowsUpdated()).onErrorReturn(R2dbcException.class, -1L), 1)
+            .then()
+            .as(StepVerifier::create).expectComplete().verify(Duration.ofSeconds(2));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void shouldReportRestorationFailureAlongsideMappedStatementError(boolean parameterized) {
+
+        Mono.from(this.r2dbcConnection.beginTransaction()).block(Duration.ofSeconds(5));
+        registerCleanup("THROW 50000, 'Cleanup failed', 1;");
+
+        String expression = parameterized ? "@id" : "1";
+        Statement statement = this.r2dbcConnection.createStatement("SELECT " + expression +
+            "; RAISERROR ('first', 16, 1); SELECT 2; ROLLBACK TRANSACTION; THROW 50001, 'second', 1;");
+        if (parameterized) {
+            statement.bind("id", 1);
+        }
+
+        Flux.from(statement.execute())
+            .concatMap(result -> result.map((row, metadata) -> row.get(0, Integer.class)))
+            .as(StepVerifier::create)
+            .expectNext(1)
+            .expectErrorSatisfies(error -> {
+                assertThat(error).isInstanceOf(R2dbcException.class).hasMessageContaining("first");
+                assertThat(error.getSuppressed()).isNotEmpty();
+            })
+            .verify(Duration.ofSeconds(10));
+    }
+
+    private void registerCleanup(String sql) {
+
+        Mono<SqlBatch> request = Mono.fromSupplier(() -> SqlBatch.create(1, this.client.getTransactionDescriptor(), sql));
+        Conversation conversation = Conversation.until(DoneToken::isDone);
+
+        this.client.restoreAtTransactionEnd(this.client.exchange(request, conversation)
+            .transform(conversation::detach)
+            .ofType(ErrorToken.class)
+            .next()
+            .flatMap(error -> Mono.error(new R2dbcNonTransientResourceException(error.getMessage()))));
     }
 
     @Test
