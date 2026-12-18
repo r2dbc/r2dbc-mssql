@@ -1,4 +1,4 @@
-# Reactive Relational Database Connectivity Microsoft SQL Server Implementation [![Java CI with Maven](https://github.com/r2dbc/r2dbc-mssql/actions/workflows/ci.yml/badge.svg)](https://github.com/r2dbc/r2dbc-mssql/actions/workflows/ci.yml) [![Maven Central](https://maven-badges.herokuapp.com/maven-central/io.r2dbc/r2dbc-mssql/badge.svg)](https://maven-badges.herokuapp.com/maven-central/io.r2dbc/r2dbc-mssql)
+# Reactive Relational Database Connectivity Microsoft SQL Server Implementation [![Java CI with Maven](https://github.com/r2dbc/r2dbc-mssql/actions/workflows/ci.yml/badge.svg)](https://github.com/r2dbc/r2dbc-mssql/actions/workflows/ci.yml) ![Maven Central](https://img.shields.io/maven-central/v/io.r2dbc/r2dbc-mssql)
  
 
 This project contains the [Microsoft SQL Server][m] implementation of the [R2DBC SPI][r]. This implementation is not intended to be used directly, but rather to be used as the backing implementation for a humane client library to delegate to
@@ -161,7 +161,7 @@ If you'd rather like the latest snapshots of the upcoming major version, use our
   <name>Central Portal Snapshots</name>
   <url>https://central.sonatype.com/repository/maven-snapshots/</url>
 </repository>
-``` 
+```
 
 ## Transaction Definitions
 
@@ -317,6 +317,8 @@ Having trouble with R2DBC? We'd love to help!
   on [Gitter](https://gitter.im/r2dbc/r2dbc).
 * Report bugs with R2DBC MSSQL at [github.com/r2dbc/r2dbc-mssql/issues](https://github.com/r2dbc/r2dbc-mssql/issues).
 
+Use [R2DBC PGP public keys](https://r2dbc.io/gpg-keys/) to verify artifact signatures.
+
 ## Reporting Issues
 
 R2DBC uses GitHub as issue tracking system to record bugs and feature requests. 
@@ -332,13 +334,13 @@ Attach a link to your code or a compressed file containing your code.
 ## Building from Source
 
 You don't need to build from source to use R2DBC MSSQL (binaries in Maven Central), but if you want to try out the latest and greatest, R2DBC MSSQL can be easily built with the
-[maven wrapper](https://github.com/takari/maven-wrapper). You also need JDK 1.8 and Docker to run integration tests.
+[maven wrapper](https://github.com/takari/maven-wrapper). You also need JDK 17 and Docker to run integration tests.
 
 ```bash
  $ ./mvnw clean install
 ```
 
-If you want to build with the regular `mvn` command, you will need [Maven v3.6.0 or above](https://maven.apache.org/run-maven/index.html).
+If you want to build with the regular `mvn` command, you will need [Maven v3.10.0 or above](https://maven.apache.org/run-maven/index.html).
 
 _Also see [CONTRIBUTING.adoc](https://github.com/r2dbc/.github/blob/main/CONTRIBUTING.adoc) if you wish to submit pull requests. Commits require `Signed-off-by` (`git commit -s`) to ensure [Developer Certificate of Origin](https://developercertificate.org/)._
 
@@ -355,7 +357,6 @@ Running the JMH benchmarks builds and runs the benchmarks without running tests.
 Set the project version to `x.y.z.RELEASE` and push the matching `vx.y.z.RELEASE` tag to publish to Maven Central.
 Pushing to the `release` branch also triggers publication and supports milestone and release candidate versions.
 
-Use the [R2DBC PGP public keys](https://r2dbc.io/gpg-keys/) to verify artifact signatures.
 
 ## License
 
