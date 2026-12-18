@@ -26,7 +26,7 @@ jobs:
           POM_FILE: pom.xml
         run: |
           read_version() {
-            python3 -c "import sys, xml.etree.ElementTree as ET; ns='{http://maven.apache.org/POM/4.0.0}'; r=ET.parse(sys.stdin).getroot(); print((r.findtext(ns+'version') or r.findtext(ns+'parent/'+ns+'version') or '').strip())" < "${POM_FILE}"
+            python3 -c "import sys, xml.etree.ElementTree as ET; pom=ET.parse(sys.stdin); print((pom.findtext('{*}version') or pom.findtext('{*}parent/{*}version') or '').strip())" < "${POM_FILE}"
           }
 
           VERSION=$(read_version)
