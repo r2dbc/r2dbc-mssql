@@ -146,8 +146,9 @@ final class SimpleMssqlStatement extends MssqlStatementSupport implements MssqlS
             exchange = exchange.transform(GeneratedValues::reduceToSingleCountDoneToken);
         }
 
-        return Operators.windowUntil(exchange, windowUntil) //
+        Flux<MssqlResult> results = Operators.windowUntil(exchange, windowUntil)
             .map(it -> DefaultMssqlResult.toResult(this.sql, this.context, this.codecs, it.doOnDiscard(ReferenceCounted.class, ReferenceCountUtil::release), false)).doOnDiscard(ReferenceCounted.class, ReferenceCountUtil::release);
+        return this.client.execute(results);
     }
 
     @Override

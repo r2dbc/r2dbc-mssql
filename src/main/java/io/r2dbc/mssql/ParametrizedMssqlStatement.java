@@ -35,20 +35,18 @@ import io.r2dbc.spi.Parameter;
 import io.r2dbc.spi.Parameters;
 import io.r2dbc.spi.Statement;
 import reactor.core.publisher.Flux;
-import reactor.core.publisher.Sinks;
 import reactor.util.Logger;
 import reactor.util.Loggers;
 import reactor.util.annotation.Nullable;
 
 import java.nio.CharBuffer;
 import java.util.ArrayList;
-import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Objects;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -133,47 +131,42 @@ final class ParametrizedMssqlStatement extends MssqlStatementSupport implements 
 
             if (this.bindings.bindings.isEmpty()) {
 
+                // return this.client.execute(execution -> {
+                //     Flux<Message> exchange = potentiallyAttachTimeout(QueryMessageFlow.exchange(this.client, execution, sql), this.connectionOptions, this.client, sql);
+                //     return Operators.windowUntil(exchange, AbstractDoneToken.class::isInstance)
+                //         .map(it -> DefaultMssqlResult.toResult(this.parsedQuery.getSql(), this.context, this.codecs,
+                //             it.doOnDiscard(ReferenceCounted.class, ReferenceCountUtil::release), false))
+                //         .doOnDiscard(ReferenceCounted.class, ReferenceCountUtil::release);
+                // });
+
                 Flux<Message> exchange = potentiallyAttachTimeout(QueryMessageFlow.exchange(this.client, sql), this.connectionOptions, this.client, sql);
-                return Operators.windowUntil(exchange, AbstractDoneToken.class::isInstance).map(it -> DefaultMssqlResult.toResult(this.parsedQuery.getSql(), this.context, this.codecs,
-                    it.doOnDiscard(ReferenceCounted.class, ReferenceCountUtil::release), false)).doOnDiscard(ReferenceCounted.class, ReferenceCountUtil::release);
+                return this.client.execute(Operators.windowUntil(exchange, AbstractDoneToken.class::isInstance).map(it -> DefaultMssqlResult.toResult(this.parsedQuery.getSql(), this.context,
+                    this.codecs,
+                    it.doOnDiscard(ReferenceCounted.class, ReferenceCountUtil::release), false)).doOnDiscard(ReferenceCounted.class, ReferenceCountUtil::release));
             }
 
-            if (this.bindings.bindings.size() == 1) {
+            List<Binding> bindings = this.bindings.bindings;
+            AtomicInteger next = new AtomicInteger();
+            Flux<MssqlResult> results = Flux.range(0, bindings.size()).concatMap(index -> {
 
-                Binding binding = this.bindings.bindings.get(0);
+                if (!next.compareAndSet(index, index + 1)) {
+                    return Flux.empty();
+                }
+
+                Binding binding = bindings.get(index);
                 Flux<Message> exchange = exchange(effectiveFetchSize, useGeneratedKeysClause, sql, binding);
 
                 return Operators.windowUntil(exchange, DoneInProcToken.class::isInstance).map(it -> DefaultMssqlResult.toResult(this.parsedQuery.getSql(), this.context, this.codecs,
-                    it.doOnDiscard(ReferenceCounted.class, ReferenceCountUtil::release),
-                    binding.hasOutParameters())).doOnDiscard(ReferenceCounted.class, ReferenceCountUtil::release);
-            }
+                    it.doOnDiscard(ReferenceCounted.class, ReferenceCountUtil::release), binding.hasOutParameters())).doOnDiscard(ReferenceCounted.class, ReferenceCountUtil::release);
+            }, 0);
 
-            Sinks.Many<Binding> sink = Sinks.many().unicast().onBackpressureBuffer();
-            Iterator<Binding> iterator = this.bindings.bindings.iterator();
-
-            AtomicBoolean cancelled = new AtomicBoolean();
-
-            return sink.asFlux().flatMap(binding -> {
-
-                Flux<Message> exchange = exchange(effectiveFetchSize, useGeneratedKeysClause, sql, binding);
-
-                    return Operators.windowUntil(exchange.doOnComplete(() -> {
-                    tryNextBinding(iterator, sink, cancelled);
-                    }), DoneInProcToken.class::isInstance).map(it -> DefaultMssqlResult.toResult(this.parsedQuery.getSql(), this.context, this.codecs, it.doOnDiscard(ReferenceCounted.class,
-                        ReferenceCountUtil::release), binding.hasOutParameters())).doOnDiscard(ReferenceCounted.class, ReferenceCountUtil::release);
-            }).doOnSubscribe(it -> {
-
-                Binding initial = iterator.next();
-                sink.emitNext(initial, Sinks.EmitFailureHandler.FAIL_FAST);
-            })
-                .doOnCancel(() -> {
-                    cancelled.set(true);
-                    clearBindings(iterator);
-                })
-                .doOnError(e -> clearBindings(iterator))
-                .doOnDiscard(Binding.class, Binding::clear)
-                .doOnDiscard(MssqlResult.class, result -> result.getRowsUpdated().subscribe(null, e -> LOGGER.debug(this.context.getMessage("Failed to consume a discarded result"), e)));
-
+            return this.client.execute(results)
+                .doOnDiscard(MssqlResult.class, result -> result.getRowsUpdated().subscribe(null, e -> LOGGER.debug(this.context.getMessage("Failed to consume a discarded result"), e)))
+                .doFinally(signal -> {
+                    for (int i = next.getAndSet(bindings.size()); i < bindings.size(); i++) {
+                        bindings.get(i).clear();
+                    }
+                });
         });
     }
 
@@ -202,13 +195,6 @@ final class ParametrizedMssqlStatement extends MssqlStatementSupport implements 
         return potentiallyAttachTimeout(exchange, this.connectionOptions, this.client, sql);
     }
 
-    private void clearBindings(Iterator<Binding> iterator) {
-
-        while (iterator.hasNext()) {
-            iterator.next().clear();
-        }
-    }
-
     @Override
     public ParametrizedMssqlStatement returnGeneratedValues(String... columns) {
 
@@ -221,23 +207,6 @@ final class ParametrizedMssqlStatement extends MssqlStatementSupport implements 
 
         super.fetchSize(fetchSize);
         return this;
-    }
-
-    private static void tryNextBinding(Iterator<Binding> iterator, Sinks.Many<Binding> boundRequests, AtomicBoolean cancelled) {
-
-        if (cancelled.get()) {
-            return;
-        }
-
-        try {
-            if (iterator.hasNext()) {
-                boundRequests.emitNext(iterator.next(), Sinks.EmitFailureHandler.FAIL_FAST);
-            } else {
-                boundRequests.emitComplete(Sinks.EmitFailureHandler.FAIL_FAST);
-            }
-        } catch (Exception e) {
-            boundRequests.emitError(e, Sinks.EmitFailureHandler.FAIL_FAST);
-        }
     }
 
     @Override

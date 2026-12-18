@@ -110,6 +110,11 @@ public final class TestClient implements Client {
     }
 
     @Override
+    public <T> Flux<T> execute(Publisher<? extends T> source) {
+        return Flux.from(source);
+    }
+
+    @Override
     public Flux<Message> exchange(Publisher<? extends ClientMessage> requests, Conversation conversation) {
 
         Assert.requireNonNull(requests, "requests must not be null");

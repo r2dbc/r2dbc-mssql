@@ -51,6 +51,20 @@ import static org.assertj.core.api.Assertions.assertThat;
 class MssqlConnectionIntegrationTests extends IntegrationTestSupport {
 
     @Test
+    void shouldCommitExplicitTransactionWhenEnablingAutoCommit() {
+
+        connection.beginTransaction(IsolationLevel.SERIALIZABLE).block();
+        assertThat(connection.isAutoCommit()).isFalse();
+
+        connection.setAutoCommit(true).block();
+
+        Integer depth = connection.createStatement("SELECT @@TRANCOUNT").execute()
+            .flatMap(result -> result.map((row, metadata) -> row.get(0, Integer.class))).single().block();
+        assertThat(depth).isZero();
+        assertThat(connection.isAutoCommit()).isTrue();
+    }
+
+    @Test
     void shouldFailOnConnectionRefused() {
 
         MssqlConnectionConfiguration configuration = MssqlConnectionConfiguration.builder()
@@ -355,6 +369,25 @@ class MssqlConnectionIntegrationTests extends IntegrationTestSupport {
         }
 
         assertThat(future).isCompletedExceptionally();
+    }
+
+    @Test
+    void shouldStopRemainingBindingsAfterRecoveringCancellation() throws Exception {
+
+        int sessionId = currentSessionId();
+        connection.createStatement("CREATE TABLE #cancelled(id int)").execute().flatMap(Result::getRowsUpdated).blockLast();
+
+        CompletableFuture<Void> future = connection.createStatement("IF @id = 1 WAITFOR DELAY '00:00:15'; INSERT INTO #cancelled VALUES (@id)")
+            .bind("id", 1).add().bind("id", 2).fetchSize(0).execute()
+            .concatMap(result -> result.getRowsUpdated().onErrorResume(R2dbcTransientException.class, error -> Mono.empty()))
+            .then().toFuture();
+
+        awaitWaitForExecuting(sessionId);
+        connection.cancel().as(StepVerifier::create).verifyComplete();
+
+        Mono.fromFuture(future).as(StepVerifier::create).expectErrorMessage("Execution was cancelled").verify(Duration.ofSeconds(5));
+        connection.createStatement("SELECT id FROM #cancelled").execute().flatMap(result -> result.map(row -> row.get(0)))
+            .as(StepVerifier::create).expectComplete().verify(Duration.ofSeconds(5));
     }
 
     @Test

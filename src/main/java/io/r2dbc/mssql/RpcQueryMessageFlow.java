@@ -125,7 +125,6 @@ final class RpcQueryMessageFlow {
         Assert.requireNonNull(client, "Client must not be null");
         Assert.requireNonNull(query, "Query must not be null");
 
-
         CursorState state = new CursorState();
         state.directMode = true;
 

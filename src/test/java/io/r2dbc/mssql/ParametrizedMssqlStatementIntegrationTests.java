@@ -218,6 +218,15 @@ class ParametrizedMssqlStatementIntegrationTests extends IntegrationTestSupport 
     }
 
     @Test
+    void shouldCommitEachBindingInItsOwnTransaction() {
+
+        connection.createStatement("BEGIN TRANSACTION; SELECT @value; COMMIT TRANSACTION;")
+            .bind("value", 11).add().bind("value", 22).execute()
+            .concatMap(result -> result.map(row -> row.get(0, Integer.class)))
+            .as(StepVerifier::create).expectNext(11, 22).expectComplete().verify(Duration.ofSeconds(5));
+    }
+
+    @Test
     void shouldRunStatementWithMultipleBindingsAndResults() {
 
         AtomicBoolean firstGurard = new AtomicBoolean();

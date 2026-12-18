@@ -291,6 +291,26 @@ class TransactionIntegrationTests extends IntegrationTestSupport {
     }
 
     @Test
+    void shouldBeginNamedTransactionInManualMode() {
+
+        connection.setAutoCommit(false)
+            .then(connection.beginTransaction(MssqlTransactionDefinition.named("manualTx").mark("manualMark")))
+            .thenMany(getTransactionCount())
+            .as(StepVerifier::create)
+            .expectNext(1)
+            .verifyComplete();
+
+        connection.createStatement("ROLLBACK TRANSACTION manualTx").execute()
+            .flatMap(Result::getRowsUpdated)
+            .then()
+            .as(StepVerifier::create)
+            .verifyComplete();
+
+        assertNoActiveTransaction();
+        getImplicitTransactions().as(StepVerifier::create).expectNext(true).verifyComplete();
+    }
+
+    @Test
     void shouldRestoreAutoCommitAfterExtendedTx() {
 
         getImplicitTransactions().as(StepVerifier::create).expectNext(false).verifyComplete();

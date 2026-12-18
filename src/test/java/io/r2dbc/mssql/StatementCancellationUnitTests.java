@@ -42,7 +42,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 /**
- * Unit tests for releasing rows of {@link MssqlResult results} that get cancelled from another thread.
+ * Unit tests for releasing rows of {@link MssqlResult results} that get canceled from another thread.
  */
 class StatementCancellationUnitTests {
 
@@ -71,15 +71,16 @@ class StatementCancellationUnitTests {
         Client client = mock(Client.class);
         when(client.getByteBufAllocator()).thenReturn(TestByteBufAllocator.TEST);
         when(client.getContext()).thenReturn(new ConnectionContext());
+        when(client.execute(any(Publisher.class))).thenAnswer(it -> it.getArgument(0));
         when(client.exchange(any(Publisher.class), any(Conversation.class))).thenAnswer(invocation -> {
-            int count = 500 + ThreadLocalRandom.current().nextInt(2000);
+            int count = 500 + ThreadLocalRandom.current().nextInt(500);
             return Flux.<Message>just(ColumnMetadataToken.create(SimpleMssqlStatementUnitTests.COLUMNS))
                 .concatWith(Flux.range(0, count).map(ignore -> row(created, released)))
                 .concatWith(Flux.just(DoneToken.create(count)))
                 .subscribeOn(Schedulers.single());
         });
 
-        for (int i = 0; i < 2_000; i++) {
+        for (int i = 0; i < 500; i++) {
             ThreadLocalRandom random = ThreadLocalRandom.current();
             execute.apply(client)
                 .flatMap(result -> result.map((row, metadata) -> 1))

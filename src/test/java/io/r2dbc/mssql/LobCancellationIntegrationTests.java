@@ -69,7 +69,7 @@ class LobCancellationIntegrationTests extends IntegrationTestSupport {
     }
 
     @Test
-    void shouldSendFirstBindingWhenCancelledWhileQueued() {
+    void shouldNotSendBindingsWhenCancelledWhileQueued() {
 
         connection.createStatement("DROP TABLE IF EXISTS lob_cancellation").execute().flatMap(MssqlResult::getRowsUpdated).blockLast();
         connection.createStatement("CREATE TABLE lob_cancellation (id int)").execute().flatMap(MssqlResult::getRowsUpdated).blockLast();
@@ -77,8 +77,8 @@ class LobCancellationIntegrationTests extends IntegrationTestSupport {
         connection.createStatement("WAITFOR DELAY '00:00:01'").execute().flatMap(MssqlResult::getRowsUpdated).subscribe();
         connection.createStatement("INSERT INTO lob_cancellation VALUES (@id)").bind("id", 1).add().bind("id", 2).execute().flatMap(MssqlResult::getRowsUpdated).subscribe().dispose();
 
-        await().until(() -> connection.createStatement("SELECT id FROM lob_cancellation").execute()
-            .flatMap(result -> result.map((row, metadata) -> row.get(0, Integer.class))).collectList().block(), ids -> ids.size() == 1 && ids.get(0) == 1);
+        assertThat(connection.createStatement("SELECT id FROM lob_cancellation").execute()
+            .flatMap(result -> result.map((row, metadata) -> row.get(0, Integer.class))).collectList().block()).isEmpty();
     }
 
     static class TrackedBlob implements Blob {

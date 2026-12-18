@@ -23,9 +23,14 @@ import org.junit.jupiter.api.Test;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
+import reactor.util.function.Tuples;
 
+import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.assertj.core.api.Assertions.assertThat;
 
 /**
  * Integration tests for multiple active subscriptions.
@@ -33,6 +38,43 @@ import java.util.Map;
  * @author Mark Paluch
  */
 class ConcurrentAccessIntegrationTests extends IntegrationTestSupport {
+
+    @Test
+    void shouldFinishAllBindingsBeforeQueuedRollback() {
+
+        connection.createStatement("CREATE TABLE #writes (id int)").execute()
+            .flatMap(Result::getRowsUpdated).then(connection.beginTransaction())
+            .as(StepVerifier::create).verifyComplete();
+
+        Flux<Long> inserts = connection.createStatement("INSERT INTO #writes VALUES (@id)")
+            .bind("id", 1).add().bind("id", 2).add().bind("id", 3)
+            .execute().concatMap(Result::getRowsUpdated);
+
+        Flux.merge(inserts, connection.rollbackTransaction())
+            .as(StepVerifier::create).expectNext(1L, 1L, 1L).expectComplete().verify(Duration.ofSeconds(10));
+
+        connection.createStatement("SELECT COUNT(*), @@TRANCOUNT FROM #writes").execute()
+            .concatMap(result -> result.map((row, metadata) -> Tuples.of(row.get(0, Integer.class), row.get(1, Integer.class))))
+            .as(StepVerifier::create).expectNext(Tuples.of(0, 0)).verifyComplete();
+    }
+
+    @Test
+    void shouldStopMappingOnCancellationAndReuseConnection() {
+
+        AtomicInteger mapped = new AtomicInteger();
+        connection.createStatement("SELECT TOP (1024) @v FROM sys.all_objects a CROSS JOIN sys.all_objects b")
+            .bind("v", 7).add().bind("v", 8).execute()
+            .concatMap(result -> result.map((row, metadata) -> {
+                mapped.incrementAndGet();
+                return row.get(0, Integer.class);
+            }))
+            .take(1)
+            .concatWith(Flux.defer(() -> connection.createStatement("SELECT 42").execute()
+                .concatMap(result -> result.map((row, metadata) -> row.get(0, Integer.class)))))
+            .as(StepVerifier::create).expectNext(7, 42).expectComplete().verify(Duration.ofSeconds(10));
+
+        assertThat(mapped.get()).isEqualTo(1);
+    }
 
     @Test
     void shouldSerializeMultipleActiveSubscriptions() {

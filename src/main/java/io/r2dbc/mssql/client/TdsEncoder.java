@@ -32,8 +32,10 @@ import io.r2dbc.mssql.message.tds.FirstTdsFragment;
 import io.r2dbc.mssql.message.tds.LastTdsFragment;
 import io.r2dbc.mssql.message.tds.TdsFragment;
 import io.r2dbc.mssql.message.tds.TdsPacket;
+import io.r2dbc.mssql.message.tds.TdsPackets;
 import io.r2dbc.mssql.message.token.EnvChangeToken;
 import io.r2dbc.mssql.util.Assert;
+import reactor.util.annotation.Nullable;
 
 /**
  * Encoder for TDS packets. This encoder can apply various strategies regarding TDS header handling:
@@ -69,6 +71,8 @@ public final class TdsEncoder extends ChannelOutboundHandlerAdapter implements E
     private int packetSize;
 
     private HeaderOptions headerOptions;
+
+    private WriteState writeState = WriteState.COMPLETE;
 
     /**
      * Creates a new {@link TdsEncoder} using the default {@link #INITIAL_PACKET_SIZE packet size.}.
@@ -203,6 +207,25 @@ public final class TdsEncoder extends ChannelOutboundHandlerAdapter implements E
         return this.packetSize;
     }
 
+    void startRequest() {
+        this.writeState = WriteState.UNSENT;
+    }
+
+    boolean isRequestComplete() {
+        return this.writeState == WriteState.COMPLETE;
+    }
+
+    @Nullable
+    TdsFragment discardRequest() {
+        HeaderOptions options = this.headerOptions;
+        this.headerOptions = null;
+        if (this.lastChunkRemainder != null) {
+            this.lastChunkRemainder.release();
+            this.lastChunkRemainder = null;
+        }
+        return this.writeState == WriteState.PARTIAL ? TdsPackets.create(options.and(Status.StatusBit.IGNORE), Unpooled.EMPTY_BUFFER) : null;
+    }
+
     private static HeaderOptions getLastHeader(HeaderOptions headerOptions) {
         return headerOptions.and(Status.StatusBit.EOM);
     }
@@ -213,6 +236,12 @@ public final class TdsEncoder extends ChannelOutboundHandlerAdapter implements E
 
     private void doWriteFragment(ChannelHandlerContext ctx, ChannelPromise promise, ByteBuf body,
                                  HeaderOptions headerOptions, boolean lastLogicalPacket) {
+
+        if (lastLogicalPacket) {
+            this.writeState = WriteState.COMPLETE;
+        } else if (getBytesToWrite(body.readableBytes()) >= this.packetSize) {
+            this.writeState = WriteState.PARTIAL;
+        }
 
         if (requiresChunking(body.readableBytes())) {
             writeChunkedMessage(ctx, promise, body, headerOptions, lastLogicalPacket);
@@ -334,6 +363,17 @@ public final class TdsEncoder extends ChannelOutboundHandlerAdapter implements E
         }
 
         return lastLogicalPacket;
+    }
+
+    /**
+     * Write progress that determines how the client cancels a streaming request.
+     * The client discards an unsent request locally. It cancels a partially written request with
+     * a packet bearing the {@code IGNORE} flag. After the final fragment, it sends {@code ATTENTION}.
+     *
+     * @since 1.1
+     */
+    private enum WriteState {
+        UNSENT, PARTIAL, COMPLETE
     }
 
     /**

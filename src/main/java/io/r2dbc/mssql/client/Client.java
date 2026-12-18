@@ -28,6 +28,7 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 import java.util.Optional;
+import java.util.function.Function;
 import java.util.function.Predicate;
 
 /**
@@ -52,6 +53,38 @@ public interface Client {
      * @return a {@link Mono} that indicates that a client has been closed
      */
     Mono<Void> close();
+
+    /**
+     * Run an existing sequence of exchanges as a single operation.
+     * <p>For a statement with multiple bindings, pass the entire result sequence to this method
+     * so that all bindings share one execution. Use {@link #execute(Function)} to create the
+     * exchanges on subscription.
+     *
+     * @since 1.1
+     */
+    <T> Flux<T> execute(Publisher<? extends T> source);
+
+    /**
+     * Compose one or more exchanges for a single operation.
+     * <p>The client invokes the action when the execution starts. Return the composed sequence
+     * from the action and let the client subscribe to it.
+     * <p>The following example sends SQL batches in order.
+     * <pre class="code">
+     * client.execute(execution -> batches.concatMap(batch -> {
+     *     Conversation conversation = Conversation.until(DoneToken::isDone);
+     *     return execution.exchange(Mono.just(batch), conversation).transform(conversation::detach);
+     * }));
+     * </pre>
+     *
+     * @see #execute(Publisher)
+     * @since 1.1
+     */
+    default <T> Flux<T> execute(Function<Execution, Flux<? extends T>> action) {
+        return execute(Flux.defer(() -> action.apply(this::exchange)));
+    }
+
+    default void restoreAtTransactionEnd(Mono<Void> restoration) {
+    }
 
     /**
      * Perform an exchange of messages. Calling this method while a previous exchange is active will return a deferred handle and queue the request until the previous exchange terminates.
@@ -159,5 +192,25 @@ public interface Client {
      * @return {@literal true} if the client is connected to a server.
      */
     boolean isConnected();
+
+    /**
+     * A single operation that can span multiple exchanges.
+     * <p>Use the execution only to compose the sequence returned by the action passed to
+     * {@link Client#execute(Function)}.
+     *
+     * @since 1.1
+     */
+    @FunctionalInterface
+    interface Execution {
+
+        /**
+         * Exchange messages within this execution. Supply a fresh {@link Conversation} for each
+         * exchange. The same cancellation rules apply as for {@link Client#exchange(Publisher, Conversation)}.
+         *
+         * @since 1.1
+         */
+        Flux<? extends Message> exchange(Publisher<? extends ClientMessage> requests, Conversation conversation);
+
+    }
 
 }

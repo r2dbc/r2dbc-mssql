@@ -207,7 +207,7 @@ public abstract class AbstractDoneToken extends AbstractDataToken implements Res
      * @return {@code true} if this token indicates the response is done with a preceding error.
      */
     public boolean isError() {
-        return (getStatus() & DONE_ERROR) != 0;
+        return (getStatus() & (DONE_ERROR | DONE_SRVERROR)) != 0;
     }
 
     /**

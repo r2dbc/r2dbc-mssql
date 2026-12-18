@@ -20,6 +20,7 @@ import io.netty.buffer.ByteBuf;
 import io.netty.buffer.ByteBufAllocator;
 import io.netty.buffer.CompositeByteBuf;
 import io.netty.buffer.Unpooled;
+import io.netty.util.ReferenceCountUtil;
 import io.r2dbc.mssql.codec.Encoded;
 import io.r2dbc.mssql.codec.PlpEncoded;
 import io.r2dbc.mssql.codec.RpcDirection;
@@ -162,6 +163,32 @@ public final class RpcRequest implements ClientMessage, TokenStream {
         return new Builder();
     }
 
+    /**
+     * Return whether the given {@link ClientMessage} contains a {@link PlpEncoded} parameter value to stream in chunks.
+     *
+     * @param message the message to introspect.
+     * @return {@literal true} if the {@code message} contains streaming parameters.
+     * @see #hasStreamingParameters()
+     * @since 1.1
+     */
+    public static boolean hasStreamingParameters(ClientMessage message) {
+        return message instanceof RpcRequest && ((RpcRequest) message).hasStreamingParameters();
+    }
+
+    /**
+     * Return whether this request contains a {@link PlpEncoded} parameter value to stream in chunks.
+     *
+     * @since 1.1
+     */
+    public boolean hasStreamingParameters() {
+        for (ParameterDescriptor descriptor : this.parameterDescriptors) {
+            if (descriptor instanceof EncodedRpcParameter && ((EncodedRpcParameter) descriptor).getValue() instanceof PlpEncoded) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     @Override
     public Publisher<TdsFragment> encode(ByteBufAllocator allocator, int packetSize) {
 
@@ -180,17 +207,7 @@ public final class RpcRequest implements ClientMessage, TokenStream {
 
             encodeHeader(scalarBuffer);
 
-            boolean hasPlpSegments = false;
-
-            for (ParameterDescriptor descriptor : this.parameterDescriptors) {
-                if (descriptor instanceof EncodedRpcParameter) {
-                    if (((EncodedRpcParameter) descriptor).getValue() instanceof PlpEncoded) {
-                        hasPlpSegments = true;
-                    }
-                }
-            }
-
-            if (!hasPlpSegments) {
+            if (!hasStreamingParameters()) {
 
                 for (ParameterDescriptor descriptor : this.parameterDescriptors) {
                     descriptor.encode(scalarBuffer);
@@ -228,7 +245,7 @@ public final class RpcRequest implements ClientMessage, TokenStream {
                         }
 
                         return chunk;
-                    });
+                    }).doFinally(signal -> ReferenceCountUtil.release(firstChunk.getAndSet(null)));
 
                     return tdsFragments.concatWith(Mono.create(sink -> {
 
@@ -259,7 +276,7 @@ public final class RpcRequest implements ClientMessage, TokenStream {
                 }
 
                 sink.success(TdsPackets.last(Unpooled.EMPTY_BUFFER));
-            }));
+            })).doOnDiscard(ByteBuf.class, ByteBuf::release).doFinally(signal -> ReferenceCountUtil.release(firstBufferHolder.getAndSet(null)));
         });
     }
 

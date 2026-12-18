@@ -16,16 +16,26 @@
 
 package io.r2dbc.mssql.client;
 
+import io.netty.buffer.ByteBuf;
+import io.netty.channel.ChannelDuplexHandler;
+import io.netty.channel.ChannelHandlerContext;
+import io.netty.channel.ChannelPromise;
 import io.r2dbc.mssql.MssqlConnection;
 import io.r2dbc.mssql.message.ClientMessage;
 import io.r2dbc.mssql.message.Message;
+import io.r2dbc.mssql.message.header.Header;
+import io.r2dbc.mssql.message.header.Type;
 import io.r2dbc.mssql.message.token.AbstractDoneToken;
 import io.r2dbc.mssql.message.token.SqlBatch;
 import io.r2dbc.mssql.util.IntegrationTestSupport;
+import io.r2dbc.spi.Blob;
 import io.r2dbc.spi.R2dbcNonTransientResourceException;
+import io.r2dbc.spi.Result;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.util.ReflectionUtils;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
@@ -34,14 +44,17 @@ import reactor.netty.Connection;
 import reactor.test.StepVerifier;
 
 import java.lang.reflect.Field;
+import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.fail;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * Integration tests for {@link ReactorNettyClient}.
@@ -106,6 +119,77 @@ class ReactorNettyClientIntegrationTests extends IntegrationTestSupport {
             fail("Expected MssqlConnectionClosedException");
         } catch (ExecutionException e) {
             assertThat(e).hasCauseInstanceOf(ReactorNettyClient.MssqlConnectionClosedException.class).hasMessageContaining("closed");
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, 256 * 1024})
+    void shouldInterruptPartialRpc(int length) throws Exception {
+
+        Mono.from(this.r2dbcConnection.beginTransaction()).block(Duration.ofSeconds(5));
+        List<Integer> statuses = new CopyOnWriteArrayList<>();
+        List<Type> packetTypes = new CopyOnWriteArrayList<>();
+        CompletableFuture<Void> firstPacket = new CompletableFuture<>();
+        CompletableFuture<Void> serverReply = new CompletableFuture<>();
+        CompletableFuture<Void> allowReply = new CompletableFuture<>();
+        this.connection.channel().pipeline().addBefore(TdsEncoder.class.getName(), "recordRpc", new ChannelDuplexHandler() {
+
+            private CompletableFuture<Void> delivery = allowReply;
+
+            @Override
+            public void channelRead(ChannelHandlerContext ctx, Object msg) {
+                serverReply.complete(null);
+                this.delivery = this.delivery.thenRunAsync(() -> ctx.fireChannelRead(msg), ctx.executor());
+            }
+
+            @Override
+            public void write(ChannelHandlerContext ctx, Object msg, ChannelPromise promise) {
+                if (msg instanceof ByteBuf) {
+                    ByteBuf buffer = (ByteBuf) msg;
+                    if (buffer.readableBytes() >= Header.LENGTH) {
+                        Type type = Type.valueOf(buffer.getByte(buffer.readerIndex()));
+                        packetTypes.add(type);
+                        if (type == Type.RPC) {
+                            statuses.add((int) buffer.getByte(buffer.readerIndex() + 1));
+                            firstPacket.complete(null);
+                        }
+                    }
+                }
+                ctx.write(msg, promise);
+            }
+        });
+
+        CompletableFuture<Void> blobCancelled = new CompletableFuture<>();
+        CompletableFuture<Void> subscribed = new CompletableFuture<>();
+        Blob blob = Blob.from(Flux.concat(Mono.just(ByteBuffer.allocate(length)), Flux.never())
+            .doOnSubscribe(it -> subscribed.complete(null))
+            .doOnCancel(() -> blobCancelled.complete(null)));
+        CompletableFuture<Void> result = Flux.from(this.r2dbcConnection.createStatement("SELECT DATALENGTH(@p)").bind("p", blob).execute())
+            .flatMap(Result::getRowsUpdated).then().toFuture();
+
+        subscribed.get(5, TimeUnit.SECONDS);
+        if (length != 0) {
+            firstPacket.get(5, TimeUnit.SECONDS);
+        }
+        CompletableFuture<Integer> queued = Flux.from(this.r2dbcConnection.createStatement("SELECT 42").execute())
+            .flatMap(it -> it.map((row, metadata) -> row.get(0, Integer.class))).single().toFuture();
+        try {
+            this.client.attention().block(Duration.ofSeconds(5));
+            blobCancelled.get(5, TimeUnit.SECONDS);
+            if (length != 0) {
+                serverReply.get(5, TimeUnit.SECONDS);
+                assertThat(result).isNotDone();
+                assertThat(packetTypes).containsOnly(Type.RPC);
+                assertThat(statuses.remove(statuses.size() - 1)).isEqualTo(3);
+                assertThat(statuses).isNotEmpty().containsOnly(0);
+            }
+        } finally {
+            allowReply.complete(null);
+        }
+        assertThat(assertThrows(ExecutionException.class, () -> result.get(5, TimeUnit.SECONDS))).hasRootCauseMessage("Statement cancelled");
+        assertThat(queued.get(5, TimeUnit.SECONDS)).isEqualTo(42);
+        if (length == 0) {
+            assertThat(packetTypes).containsExactly(Type.SQL_BATCH);
         }
     }
 

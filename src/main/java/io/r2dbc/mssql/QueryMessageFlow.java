@@ -49,11 +49,16 @@ final class QueryMessageFlow {
     static Flux<Message> exchange(Client client, String query) {
 
         Assert.requireNonNull(client, "Client must not be null");
+        return exchange(client, client::exchange, query);
+    }
+
+    static Flux<Message> exchange(Client client, Client.Execution execution, String query) {
+
         Assert.requireNonNull(query, "Query must not be null");
 
         Conversation conversation = Conversation.until(DoneToken::isDone);
 
-        return client.exchange(Mono.fromSupplier(() -> SqlBatch.create(1, client.getTransactionDescriptor(), query)), conversation)
+        return execution.exchange(Mono.fromSupplier(() -> SqlBatch.create(1, client.getTransactionDescriptor(), query)), conversation)
             .doOnSubscribe(ignore -> QueryLogger.logQuery(client.getContext(), query))
             .handle(DoneHandler.INSTANCE)
                 .transform(conversation::detach);

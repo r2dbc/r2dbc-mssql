@@ -22,13 +22,15 @@ import io.r2dbc.mssql.api.MssqlTransactionDefinition;
 import io.r2dbc.mssql.client.Client;
 import io.r2dbc.mssql.client.ConnectionContext;
 import io.r2dbc.mssql.client.TransactionStatus;
+import io.r2dbc.mssql.message.Message;
+import io.r2dbc.mssql.message.token.AbstractDoneToken;
 import io.r2dbc.mssql.util.Assert;
+import io.r2dbc.mssql.util.Operators;
 import io.r2dbc.spi.Connection;
 import io.r2dbc.spi.IsolationLevel;
 import io.r2dbc.spi.Option;
 import io.r2dbc.spi.TransactionDefinition;
 import io.r2dbc.spi.ValidationDepth;
-import org.reactivestreams.Publisher;
 import org.reactivestreams.Subscription;
 import reactor.core.CoreSubscriber;
 import reactor.core.publisher.Flux;
@@ -38,6 +40,7 @@ import reactor.util.Loggers;
 
 import java.time.Duration;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
 /**
@@ -73,9 +76,9 @@ public final class MssqlConnection implements Connection {
 
     private volatile IsolationLevel isolationLevel;
 
-    private volatile IsolationLevel previousIsolationLevel;
+    private IsolationLevel configuredIsolationLevel = IsolationLevel.READ_COMMITTED;
 
-    private volatile boolean resetLockWaitTime = false;
+    private long configuredLockWaitTimeout = -1;
 
     MssqlConnection(Client client, MssqlConnectionMetadata connectionMetadata, ConnectionOptions connectionOptions) {
 
@@ -114,6 +117,9 @@ public final class MssqlConnection implements Connection {
 
             StringBuilder builder = new StringBuilder();
 
+            if (!this.autoCommit) {
+                builder.append("SET IMPLICIT_TRANSACTIONS OFF;");
+            }
             builder.append("BEGIN TRANSACTION");
             if (name != null) {
                 String nameToUse = sanitize(name, 32);
@@ -129,21 +135,32 @@ public final class MssqlConnection implements Connection {
             }
             builder.append(';');
 
+            if (!this.autoCommit) {
+                builder.append("SET IMPLICIT_TRANSACTIONS ON;");
+            }
+
             if (isolationLevel != null) {
                 builder.append(renderSetIsolationLevel(isolationLevel)).append(';');
             }
 
             if (lockWaitTime != null) {
-                this.resetLockWaitTime = true;
                 builder.append("SET LOCK_TIMEOUT ").append(lockWaitTime.isNegative() ? "-1" : lockWaitTime.toMillis()).append(';');
             }
 
             logger.debug(this.context.getMessage("Beginning transaction from status [{}]"), tx);
 
-            return exchange(builder.toString()).doOnSuccess(unused -> {
+            if (isolationLevel != null || lockWaitTime != null) {
+                this.client.restoreAtTransactionEnd(Mono.defer(() -> restoreSettings(isolationLevel != null, lockWaitTime != null)));
+            }
 
-                this.previousIsolationLevel = this.isolationLevel;
+            Mono<Void> begin = exchange(builder.toString());
+            if (!this.autoCommit) {
+                begin = begin.onErrorResume(failure -> exchange("SET IMPLICIT_TRANSACTIONS ON;")
+                    .onErrorResume(recoveryFailure -> this.client.close())
+                    .then(Mono.error(failure)));
+            }
 
+            return begin.doOnSuccess(unused -> {
                 if (isolationLevel != null) {
                     this.isolationLevel = isolationLevel;
                 }
@@ -177,30 +194,21 @@ public final class MssqlConnection implements Connection {
 
             logger.debug(this.context.getMessage("Committing transaction with status [{}]"), tx);
 
-            return exchange("IF @@TRANCOUNT > 0 COMMIT TRANSACTION;" + cleanup()).doOnSuccess(v -> {
-
-                if (this.previousIsolationLevel != null) {
-                    this.isolationLevel = this.previousIsolationLevel;
-                    this.previousIsolationLevel = null;
-                }
-
-                this.resetLockWaitTime = false;
-            });
+            return exchange("IF @@TRANCOUNT > 0 COMMIT TRANSACTION;");
         });
     }
 
-    private String cleanup() {
+    private Mono<Void> restoreSettings(boolean isolation, boolean lockWaitTimeout) {
 
-        String cleanupSql = "";
-        if (this.previousIsolationLevel != null && this.previousIsolationLevel != this.isolationLevel) {
-            cleanupSql = renderSetIsolationLevel(this.previousIsolationLevel) + ";";
+        StringBuilder sql = new StringBuilder();
+        if (isolation) {
+            sql.append(renderSetIsolationLevel(this.configuredIsolationLevel)).append(';');
+        }
+        if (lockWaitTimeout) {
+            sql.append("SET LOCK_TIMEOUT ").append(this.configuredLockWaitTimeout).append(';');
         }
 
-        if (this.resetLockWaitTime) {
-            cleanupSql += "SET LOCK_TIMEOUT -1;";
-        }
-
-        return cleanupSql;
+        return exchange(sql.toString()).doOnSuccess(ignore -> this.isolationLevel = this.configuredIsolationLevel);
     }
 
     @Override
@@ -266,23 +274,7 @@ public final class MssqlConnection implements Connection {
 
             logger.debug(this.context.getMessage("Rolling back transaction with status [{}]"), tx);
 
-            return exchange("IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;" + cleanup()).doOnSuccess(v -> {
-
-                if (this.previousIsolationLevel != null) {
-                    this.isolationLevel = this.previousIsolationLevel;
-                    this.previousIsolationLevel = null;
-                }
-
-                this.resetLockWaitTime = false;
-            }).doOnSuccess(v -> {
-
-                if (this.previousIsolationLevel != null) {
-                    this.isolationLevel = this.previousIsolationLevel;
-                    this.previousIsolationLevel = null;
-                }
-
-                this.resetLockWaitTime = false;
-            });
+            return exchange("IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;");
         });
     }
 
@@ -312,13 +304,13 @@ public final class MssqlConnection implements Connection {
 
     public Mono<Void> setAutoCommit(boolean autoCommit) {
 
-        return Mono.defer(() -> {
+        return useTransactionStatus(tx -> {
 
             StringBuilder builder = new StringBuilder();
 
             logger.debug(this.context.getMessage("Setting auto-commit mode to [{}]"), autoCommit);
 
-            if (this.autoCommit != autoCommit) {
+            if (this.autoCommit != autoCommit || (autoCommit && tx == TransactionStatus.STARTED)) {
 
                 logger.debug(this.context.getMessage("Committing pending transactions"));
                 builder.append("IF @@TRANCOUNT > 0 COMMIT TRAN;");
@@ -342,7 +334,9 @@ public final class MssqlConnection implements Connection {
 
         Assert.requireNonNull(timeout, "Timeout must not be null");
 
-        return exchange("SET LOCK_TIMEOUT " + (timeout.isNegative() ? "-1" : "" + timeout.toMillis()));
+        long millis = timeout.isNegative() ? -1 : timeout.toMillis();
+        return executeCommand(() -> exchange("SET LOCK_TIMEOUT " + millis)
+            .doOnSuccess(ignore -> this.configuredLockWaitTimeout = millis));
     }
 
     /**
@@ -373,7 +367,10 @@ public final class MssqlConnection implements Connection {
     public Mono<Void> setTransactionIsolationLevel(IsolationLevel isolationLevel) {
         Assert.requireNonNull(isolationLevel, "IsolationLevel must not be null");
 
-        return exchange(renderSetIsolationLevel(isolationLevel)).doOnSuccess(ignore -> this.isolationLevel = isolationLevel);
+        return executeCommand(() -> exchange(renderSetIsolationLevel(isolationLevel)).doOnSuccess(ignore -> {
+            this.configuredIsolationLevel = isolationLevel;
+            this.isolationLevel = isolationLevel;
+        }));
     }
 
     @Override
@@ -419,6 +416,28 @@ public final class MssqlConnection implements Connection {
         });
     }
 
+    private Mono<Void> exchange(String sql) {
+
+        ExceptionFactory factory = ExceptionFactory.withSql(sql);
+        return QueryMessageFlow.exchange(this.client, sql)
+            .<Message>handle((message, sink) -> {
+                if (message instanceof AbstractDoneToken && (((AbstractDoneToken) message).isError() || AbstractDoneToken.isAttentionAck(message))) {
+                    sink.error(new IllegalStateException("SQL Server did not complete command: " + sql));
+                } else {
+                    factory.handleErrorResponse(message, sink);
+                }
+            })
+            .then().doOnDiscard(ReferenceCounted.class, ReferenceCountUtil::release);
+    }
+
+    private Mono<Void> useTransactionStatus(Function<TransactionStatus, Mono<Void>> function) {
+        return executeCommand(() -> function.apply(this.client.getTransactionStatus()));
+    }
+
+    private Mono<Void> executeCommand(Supplier<Mono<Void>> command) {
+        return this.client.execute(Operators.discardOnCancel(Flux.defer(command))).then();
+    }
+
     private static String renderSetIsolationLevel(IsolationLevel isolationLevel) {
         return "SET TRANSACTION ISOLATION LEVEL " + isolationLevel.asSql();
     }
@@ -426,31 +445,20 @@ public final class MssqlConnection implements Connection {
     static String sanitize(String identifier, int maxLength) {
 
         return identifier
-                .replace('-', '_')
-                .replace('.', '_')
-                .substring(0, Math.min(identifier.length(), maxLength));
-    }
-
-    private Mono<Void> exchange(String sql) {
-
-        ExceptionFactory factory = ExceptionFactory.withSql(sql);
-        return QueryMessageFlow.exchange(this.client, sql)
-                .handle(factory::handleErrorResponse)
-            .then().doOnDiscard(ReferenceCounted.class, ReferenceCountUtil::release);
-    }
-
-    private Mono<Void> useTransactionStatus(Function<TransactionStatus, Publisher<?>> function) {
-        return Flux.defer(() -> function.apply(this.client.getTransactionStatus()))
-                .then();
+            .replace('-', '_')
+            .replace('.', '_')
+            .substring(0, Math.min(identifier.length(), maxLength));
     }
 
     enum EmptyTransactionDefinition implements TransactionDefinition {
+
         INSTANCE;
 
         @Override
         public <T> T getAttribute(Option<T> option) {
             return null;
         }
+
     }
 
 }

@@ -22,6 +22,7 @@ import io.netty.buffer.Unpooled;
 import io.netty.channel.Channel;
 import io.netty.channel.ChannelOption;
 import io.netty.channel.ChannelPipeline;
+import io.netty.channel.EventLoop;
 import io.netty.handler.logging.LogLevel;
 import io.netty.handler.logging.LoggingHandler;
 import io.netty.handler.ssl.SslContext;
@@ -36,7 +37,17 @@ import io.r2dbc.mssql.message.TransactionDescriptor;
 import io.r2dbc.mssql.message.header.PacketIdProvider;
 import io.r2dbc.mssql.message.tds.ProtocolException;
 import io.r2dbc.mssql.message.tds.Redirect;
-import io.r2dbc.mssql.message.token.*;
+import io.r2dbc.mssql.message.tds.TdsFragment;
+import io.r2dbc.mssql.message.token.AbstractDoneToken;
+import io.r2dbc.mssql.message.token.AbstractInfoToken;
+import io.r2dbc.mssql.message.token.Attention;
+import io.r2dbc.mssql.message.token.DoneProcToken;
+import io.r2dbc.mssql.message.token.DoneToken;
+import io.r2dbc.mssql.message.token.EnvChangeToken;
+import io.r2dbc.mssql.message.token.FeatureExtAckToken;
+import io.r2dbc.mssql.message.token.LoginAckToken;
+import io.r2dbc.mssql.message.token.RpcRequest;
+import io.r2dbc.mssql.message.token.SqlBatch;
 import io.r2dbc.mssql.message.type.Collation;
 import io.r2dbc.mssql.util.Assert;
 import io.r2dbc.spi.R2dbcException;
@@ -47,9 +58,15 @@ import org.reactivestreams.Subscription;
 import reactor.core.CoreSubscriber;
 import reactor.core.Disposable;
 import reactor.core.Disposables;
-import reactor.core.publisher.*;
+import reactor.core.publisher.BaseSubscriber;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
+import reactor.core.publisher.MonoSink;
+import reactor.core.publisher.Operators;
+import reactor.core.publisher.Sinks;
+import reactor.core.publisher.SynchronousSink;
+import reactor.core.scheduler.Schedulers;
 import reactor.netty.Connection;
-import reactor.netty.NettyOutbound;
 import reactor.netty.resources.ConnectionProvider;
 import reactor.netty.tcp.SslProvider;
 import reactor.netty.tcp.TcpClient;
@@ -63,9 +80,19 @@ import reactor.util.context.ContextView;
 import javax.annotation.Nullable;
 import java.security.GeneralSecurityException;
 import java.time.Duration;
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Optional;
+import java.util.Queue;
+import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
-import java.util.concurrent.atomic.*;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicIntegerFieldUpdater;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.atomic.AtomicReferenceFieldUpdater;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -134,6 +161,17 @@ public final class ReactorNettyClient implements Client {
     // May change during driver interaction, may be read on other threads.
 
     private volatile TransactionDescriptor transactionDescriptor = TransactionDescriptor.empty();
+
+    @Nullable
+    private volatile Mono<Void> pendingRestoration;
+
+    private volatile boolean restoring;
+
+    @Nullable
+    private volatile ExecutionLifecycle activeExecution;
+
+    @Nullable
+    private volatile ActiveRequest activeRequest;
 
     private volatile TransactionStatus transactionStatus = TransactionStatus.AUTO_COMMIT;
 
@@ -236,44 +274,20 @@ public final class ReactorNettyClient implements Client {
                     ReactorNettyClient.this.featureAckChange.accept((FeatureExtAckToken) message);
                 }
 
-                Subscription subscription = subscriptionRef.get();
-                if (AbstractDoneToken.isAttentionAck(message)) {
-
-                    long current;
-                    do {
-                        current = ReactorNettyClient.this.requestSink.getAttentionPropagation();
-
-                        if (current == 0) {
-                            if (DEBUG_ENABLED) {
-                                logger.debug(ReactorNettyClient.this.context.getMessage("Swallowing attention acknowledged, no pending requests: {}. "), message);
-                            }
-
-                            // update demand for dropped next signal
-                            if (subscription != null) {
-                                subscription.request(1);
-                            }
-                            return;
-                        }
-
-                    } while (!ReactorNettyClient.this.requestSink.compareAndSetAttentionPropagation(current, current - 1));
-                }
-
-                long attentionPropagation = ReactorNettyClient.this.requestSink.getAttentionPropagation();
-
-                if (attentionPropagation > 0 && !AbstractDoneToken.isAttentionAck(message)) {
+                Message response = acceptResponse(message);
+                if (response == null) {
                     if (DEBUG_ENABLED) {
-                        logger.debug(ReactorNettyClient.this.context.getMessage("Discard message {}. Draining frames until attention acknowledgement."), message);
+                        logger.debug(ReactorNettyClient.this.context.getMessage("Discarding message {} during attention handling"), message);
                     }
-                    // release reference-counted frames (e.g. rows) that are dropped while draining
                     ReferenceCountUtil.release(message);
-                    // update demand for dropped next signal
+                    Subscription subscription = subscriptionRef.get();
                     if (subscription != null) {
                         subscription.request(1);
                     }
                     return;
                 }
 
-                ReactorNettyClient.this.responseProcessor.emitNext(message, Sinks.EmitFailureHandler.FAIL_FAST);
+                ReactorNettyClient.this.responseProcessor.emitNext(response, Sinks.EmitFailureHandler.FAIL_FAST);
             }
         };
 
@@ -323,34 +337,74 @@ public final class ReactorNettyClient implements Client {
         this.requestSink = new RequestSink(connectionContext);
         this.requestSink
             .asFlux()
-            .concatMap(
-                message -> {
-
-                    Object encoded = encodeForSend(message);
-
-                    NettyOutbound nettyOutbound = encoded instanceof Publisher
-                        ? connection.outbound().sendObject((Publisher) encoded)
-                        : connection.outbound().sendObject(encoded);
-
-                    // An Attention travels through the same writer as the request it cancels.
-                    if (message instanceof Attention && this.requestSink.getOutstandingRequests() != 0) {
-                        return Mono.from(nettyOutbound).doOnSuccess(v -> this.requestSink.incrementAttentionPropagation());
-                    }
-
-                    return nettyOutbound;
-                })
+            .concatMap(this::send)
             .onErrorResume(this::resumeError)
             .doAfterTerminate(this::handleClose)
             .subscribe();
     }
 
-    private Object encodeForSend(ClientMessage message) {
+    private Publisher<Void> send(ClientMessage message) {
 
         if (DEBUG_ENABLED) {
             logger.debug(this.context.getMessage("Request: {}"), message);
         }
 
-        return message.encode(this.connection.outbound().alloc(), this.tdsEncoder.getPacketSize());
+        Object encoded = message.encode(this.connection.outbound().alloc(), this.tdsEncoder.getPacketSize());
+        if (message instanceof SqlBatch || message instanceof RpcRequest) {
+            ExecutionLifecycle execution = this.activeExecution;
+            boolean streaming = RpcRequest.hasStreamingParameters(message);
+            Sinks.Empty<Void> stop = streaming ? Sinks.empty() : null;
+            if (stop != null) {
+                this.tdsEncoder.startRequest();
+            }
+            this.activeRequest = new ActiveRequest(execution == null ? null : execution.current, message instanceof RpcRequest, stop);
+            if (stop != null) {
+                return Flux.from((Publisher<?>) encoded)
+                    .publishOn(Schedulers.fromExecutor(this.connection.channel().eventLoop()), 1)
+                    .takeUntilOther(stop.asMono())
+                    .concatMap(fragment -> this.connection.outbound().sendObject(fragment), 0)
+                    .doOnDiscard(TdsFragment.class, it -> it.getByteBuf().release());
+            }
+        }
+        return encoded instanceof Publisher ? this.connection.outbound().sendObject((Publisher<?>) encoded) : this.connection.outbound().sendObject(encoded);
+    }
+
+    @Nullable
+    private Message acceptResponse(Message message) {
+
+        ActiveRequest request = this.activeRequest;
+        boolean acknowledgement = AbstractDoneToken.isAttentionAck(message);
+        if (request == null) {
+            return !acknowledgement || this.restoring ? message : null;
+        }
+
+        synchronized (request) {
+            if (request.interruption == Interruption.IGNORE) {
+                if (!DoneToken.isRequestIgnored(message)) {
+                    return null;
+                }
+                finishInterruption();
+                return DoneToken.ATTENTION_ACK;
+            } else if (acknowledgement) {
+                if (request.interruption != Interruption.ATTENTION && !(request.interruption == Interruption.NONE && this.restoring)) {
+                    return null;
+                }
+                finishInterruption();
+            } else if (request.interruption != Interruption.NONE) {
+                return null;
+            } else if (request.rpc ? message instanceof DoneProcToken && AbstractDoneToken.isDone(message) : DoneToken.isDone(message)) {
+                this.activeRequest = null;
+            }
+            return message;
+        }
+    }
+
+    private void finishInterruption() {
+        ExecutionLifecycle execution = this.activeExecution;
+        if (execution != null) {
+            execution.continuation = Continuation.INTERRUPTED;
+        }
+        this.activeRequest = null;
     }
 
     @SuppressWarnings("unchecked")
@@ -520,7 +574,54 @@ public final class ReactorNettyClient implements Client {
 
     @Override
     public Mono<Void> attention() {
-        return Mono.fromRunnable(() -> this.requestSink.emitNext(Attention.create(1, getTransactionDescriptor())));
+        return Mono.deferContextual(context -> {
+            ActiveRequest request = this.activeRequest;
+            ExecutionLifecycle execution = context.getOrDefault(this, null);
+            if (request == null || execution != null && (request.exchange == null || execution.current != request.exchange)) {
+                return Mono.empty();
+            }
+
+            EventLoop eventLoop = this.connection.channel().eventLoop();
+            Runnable send = () -> sendAttention(request);
+            return eventLoop.inEventLoop() ? Mono.fromRunnable(send) : Mono.fromFuture(CompletableFuture.runAsync(send, eventLoop));
+        });
+    }
+
+    private void sendAttention(ActiveRequest request) {
+        synchronized (request) {
+            if (this.activeRequest != request || request.interruption != Interruption.NONE || !isConnected()) {
+                return;
+            }
+            request.interruption = Interruption.REQUESTED;
+        }
+        if (request.stop != null) {
+            request.stop.tryEmitEmpty();
+        }
+        this.requestSink.emitNext((allocator, packetSize) -> encodeInterruption(request, allocator, packetSize));
+    }
+
+    private Object encodeInterruption(ActiveRequest request, ByteBufAllocator allocator, int packetSize) {
+        synchronized (request) {
+            if (this.activeRequest != request) {
+                return Mono.empty();
+            }
+            if (request.stop == null || this.tdsEncoder.isRequestComplete()) {
+                request.interruption = Interruption.ATTENTION;
+                return Attention.create(1, getTransactionDescriptor()).encode(allocator, packetSize);
+            }
+            TdsFragment ignore = this.tdsEncoder.discardRequest();
+            if (ignore != null) {
+                request.interruption = Interruption.IGNORE;
+                return ignore;
+            }
+        }
+        this.connection.channel().eventLoop().execute(() -> {
+            if (this.activeRequest == request && isConnected()) {
+                finishInterruption();
+                this.responseProcessor.emitNext(DoneToken.ATTENTION_ACK, Sinks.EmitFailureHandler.FAIL_FAST);
+            }
+        });
+        return Mono.empty();
     }
 
     @Override
@@ -593,6 +694,12 @@ public final class ReactorNettyClient implements Client {
     }
 
     @Override
+    public <T> Flux<T> execute(Publisher<? extends T> source) {
+        return Flux.usingWhen(this.requestSink.requestQueue.acquire().map(ExecutionLifecycle::new),
+            execution -> Flux.from(source).contextWrite(context -> context.put(this, execution)), ExecutionLifecycle::finish);
+    }
+
+    @Override
     public Flux<Message> exchange(Publisher<? extends ClientMessage> requests, Conversation conversation) {
 
         Assert.requireNonNull(conversation, "Conversation must not be null");
@@ -605,6 +712,10 @@ public final class ReactorNettyClient implements Client {
         return new ExchangeLifecycle(this, requests, conversation).exchange();
     }
 
+    @Override
+    public void restoreAtTransactionEnd(Mono<Void> restoration) {
+        this.pendingRestoration = restoration;
+    }
 
     private void handleClose() {
         if (this.requestSink.close()) {
@@ -653,10 +764,6 @@ public final class ReactorNettyClient implements Client {
         private final Sinks.Many<ClientMessage> requestSink = Sinks.many().unicast().onBackpressureBuffer();
 
         private final AtomicBoolean isClosed = new AtomicBoolean(false);
-
-        private final AtomicLong attentionPropagation = new AtomicLong();
-
-        private final AtomicLong outstandingRequests = new AtomicLong();
 
         private final RequestQueue requestQueue;
 
@@ -710,30 +817,6 @@ public final class ReactorNettyClient implements Client {
             return this.isClosed.get();
         }
 
-        public long getAttentionPropagation() {
-            return this.attentionPropagation.get();
-        }
-
-        public long incrementAttentionPropagation() {
-            return this.attentionPropagation.incrementAndGet();
-        }
-
-        public boolean compareAndSetAttentionPropagation(long expectedValue, long newValue) {
-            return this.attentionPropagation.compareAndSet(expectedValue, newValue);
-        }
-
-        public long getOutstandingRequests() {
-            return this.outstandingRequests.longValue();
-        }
-
-        public long incrementOutstandingRequests() {
-            return this.outstandingRequests.incrementAndGet();
-        }
-
-        public void decrementOutstandingRequests() {
-            this.outstandingRequests.decrementAndGet();
-        }
-
         public boolean terminate(Throwable failure) {
             return this.requestQueue.terminate(failure);
         }
@@ -746,7 +829,7 @@ public final class ReactorNettyClient implements Client {
      * cannot stop a delivery that is already in flight, so {@link #terminate()} closes the gate instead of trusting
      * the cancel alone.
      */
-    private static class ExchangeLifecycle extends AtomicBoolean implements Sinkable {
+    static class ExchangeLifecycle extends AtomicBoolean implements Sinkable {
 
         private static final AtomicReferenceFieldUpdater<ExchangeLifecycle, RequestQueue.Lease> leaseUpdater = AtomicReferenceFieldUpdater.newUpdater(ExchangeLifecycle.class, RequestQueue.Lease.class, "lease");
 
@@ -784,9 +867,9 @@ public final class ReactorNettyClient implements Client {
             this.conversation = conversation;
         }
 
-        private Flux<Message> exchange() {
+        public Flux<Message> exchange() {
 
-            Flux<Message> response = Mono.defer(() -> {
+            Flux<Message> response = Mono.deferContextual(context -> {
 
                 if (DEBUG_ENABLED) {
                     logger.debug(this.context.getMessage("exchange(subscribed)"));
@@ -797,7 +880,12 @@ public final class ReactorNettyClient implements Client {
                 }
 
                 try {
-                    this.requestSink.submit(this);
+                    ExecutionLifecycle execution = context.getOrDefault(this.client, null);
+                    if (execution == null) {
+                        this.requestSink.submit(this);
+                    } else {
+                        execution.submit(this, context.hasKey(execution));
+                    }
                 } catch (Exception e) {
                     return Mono.error(e);
                 }
@@ -811,7 +899,6 @@ public final class ReactorNettyClient implements Client {
         @Override
         public void admit(RequestQueue.Lease granted) {
 
-            this.requestSink.incrementOutstandingRequests();
             leaseUpdater.set(this, granted);
 
             // The subscriber can be gone before the exchange is admitted, in which case the conversation has already
@@ -918,8 +1005,6 @@ public final class ReactorNettyClient implements Client {
                 return;
             }
 
-            this.requestSink.decrementOutstandingRequests();
-
             // Claiming the wire here means this exchange never got to it: nothing was written, so the window is clean
             // no matter how the conversation ended. Losing the claim means outbound production started and the response
             // is ours.
@@ -931,7 +1016,7 @@ public final class ReactorNettyClient implements Client {
                         ? "An outbound message crossed the end of its conversation. Closing the connection because the response it provokes cannot be told apart from the next conversation."
                         : "Conversation abandoned before its final response frame. Closing the connection because the remaining response cannot be discarded."));
 
-                this.client.close().subscribe(ignore -> {
+                this.client.close().doFinally(ignore -> granted.release()).subscribe(ignore -> {
                 }, e -> logger.debug(this.client.context.getMessage("Failed to close connection of an abandoned conversation"), e));
 
                 return;
@@ -952,6 +1037,8 @@ public final class ReactorNettyClient implements Client {
         // Access to requestQueue, active, and terminalFailure is guarded by this.
         private final Queue<Sinkable> requestQueue;
 
+        private final AtomicInteger pendingAdvances = new AtomicInteger();
+
         private boolean active;
 
         @Nullable
@@ -968,7 +1055,102 @@ public final class ReactorNettyClient implements Client {
             this.requestQueue = requestQueue;
         }
 
+        Mono<Lease> acquire() {
+            return Mono.defer(() -> {
+
+                Waiter waiter = new Waiter();
+                return Mono.<Boolean>create(waiter::register)
+                    .<Lease>handle((ready, sink) -> {
+                        Lease lease = waiter.claim();
+                        if (lease != null) {
+                            sink.next(lease);
+                        }
+                    })
+                    .doOnCancel(waiter::cancel);
+            });
+        }
+
+        private final class Waiter implements Sinkable {
+
+            private MonoSink<Boolean> signal;
+
+            @Nullable
+            private Lease pending;
+
+            private boolean cancelled;
+
+            void register(MonoSink<Boolean> signal) {
+
+                this.signal = signal;
+                submit(this);
+
+                synchronized (RequestQueue.this) {
+                    if (this.cancelled) {
+                        RequestQueue.this.requestQueue.remove(this);
+                    }
+                }
+            }
+
+            @Override
+            public void admit(Lease lease) {
+
+                boolean deliver;
+                synchronized (RequestQueue.this) {
+                    deliver = !this.cancelled;
+                    if (deliver) {
+                        this.pending = lease;
+                    }
+                }
+
+                if (deliver) {
+                    this.signal.success(true);
+                } else {
+                    lease.release();
+                }
+            }
+
+            @Nullable
+            Lease claim() {
+                synchronized (RequestQueue.this) {
+                    Lease result = this.pending;
+                    this.pending = null;
+                    return result;
+                }
+            }
+
+            void cancel() {
+
+                Lease lease;
+                synchronized (RequestQueue.this) {
+                    this.cancelled = true;
+                    RequestQueue.this.requestQueue.remove(this);
+                    lease = claim();
+                }
+
+                if (lease != null) {
+                    lease.release();
+                }
+            }
+
+            @Override
+            public void fail(Throwable failure) {
+                this.signal.error(failure);
+            }
+
+        }
+
         private void advance() {
+
+            if (this.pendingAdvances.getAndIncrement() != 0) {
+                return;
+            }
+
+            do {
+                advanceOne();
+            } while (this.pendingAdvances.decrementAndGet() != 0);
+        }
+
+        private void advanceOne() {
 
             Sinkable nextCommand;
 
@@ -993,7 +1175,7 @@ public final class ReactorNettyClient implements Client {
                 }
 
                 // The callback can release its lease synchronously, so invoke it outside the monitor.
-                nextCommand.admit(new Lease(this));
+                nextCommand.admit(new Lease(this::advance));
                 return;
             }
 
@@ -1033,7 +1215,7 @@ public final class ReactorNettyClient implements Client {
                 }
 
                 // The callback can release its lease synchronously, so invoke it outside the monitor.
-                exchangeRequest.admit(new Lease(this));
+                exchangeRequest.admit(new Lease(this::advance));
             } else {
 
                 if (DEBUG_ENABLED) {
@@ -1082,13 +1264,13 @@ public final class ReactorNettyClient implements Client {
 
             private static final AtomicIntegerFieldUpdater<Lease> RELEASED = AtomicIntegerFieldUpdater.newUpdater(Lease.class, "released");
 
-            private final RequestQueue queue;
+            private final Runnable advance;
 
             // access via RELEASED
             private volatile int released = 0;
 
-            private Lease(RequestQueue queue) {
-                this.queue = queue;
+            private Lease(Runnable advance) {
+                this.advance = advance;
             }
 
             /**
@@ -1102,7 +1284,7 @@ public final class ReactorNettyClient implements Client {
                     return false;
                 }
 
-                this.queue.advance();
+                this.advance.run();
                 return true;
             }
 
@@ -1138,7 +1320,7 @@ public final class ReactorNettyClient implements Client {
                     logger.debug(String.format(ReactorNettyClient.this.context.getMessage("Transaction %s"), op));
                 }
 
-                updateStatus(TransactionStatus.STARTED, TransactionDescriptor.from(descriptor));
+                updateStatus(token, TransactionStatus.STARTED, TransactionDescriptor.from(descriptor));
             }
 
             if (token.getChangeType() == EnvChangeToken.EnvChangeType.CommitTx) {
@@ -1147,7 +1329,7 @@ public final class ReactorNettyClient implements Client {
                     logger.debug(ReactorNettyClient.this.context.getMessage("Transaction committed"));
                 }
 
-                updateStatus(TransactionStatus.EXPLICIT, TransactionDescriptor.empty());
+                updateStatus(token, TransactionStatus.EXPLICIT, TransactionDescriptor.empty());
             }
 
             if (token.getChangeType() == EnvChangeToken.EnvChangeType.RollbackTx) {
@@ -1156,11 +1338,20 @@ public final class ReactorNettyClient implements Client {
                     logger.debug(ReactorNettyClient.this.context.getMessage("Transaction rolled back"));
                 }
 
-                updateStatus(TransactionStatus.EXPLICIT, TransactionDescriptor.empty());
+                updateStatus(token, TransactionStatus.EXPLICIT, TransactionDescriptor.empty());
+            }
+
+            if (token.getChangeType() == EnvChangeToken.EnvChangeType.DefectTx
+                || token.getChangeType() == EnvChangeToken.EnvChangeType.TxEnd) {
+                updateStatus(token, TransactionStatus.EXPLICIT, TransactionDescriptor.empty());
             }
         }
 
-        private void updateStatus(TransactionStatus status, TransactionDescriptor descriptor) {
+        private void updateStatus(EnvChangeToken token, TransactionStatus status, TransactionDescriptor descriptor) {
+            ExecutionLifecycle execution = ReactorNettyClient.this.activeExecution;
+            if (execution != null) {
+                execution.transactionChanged(token.getChangeType());
+            }
             ReactorNettyClient.this.transactionStatus = status;
             ReactorNettyClient.this.transactionDescriptor = descriptor;
         }
@@ -1191,6 +1382,152 @@ public final class ReactorNettyClient implements Client {
                 Redirect redirect = Redirect.decode(Unpooled.wrappedBuffer(event.getToken().getNewValue()));
                 ReactorNettyClient.this.redirect = Optional.of(redirect);
             }
+        }
+
+    }
+
+    enum Interruption {
+        NONE, REQUESTED, ATTENTION, IGNORE
+    }
+
+    static class ActiveRequest {
+
+        @Nullable
+        final ExchangeLifecycle exchange;
+
+        final boolean rpc;
+
+        @Nullable
+        final Sinks.Empty<Void> stop;
+
+        Interruption interruption = Interruption.NONE;
+
+        ActiveRequest(@Nullable ExchangeLifecycle exchange, boolean rpc, @Nullable Sinks.Empty<Void> stop) {
+            this.exchange = exchange;
+            this.rpc = rpc;
+            this.stop = stop;
+        }
+
+    }
+
+    enum Continuation {
+        INDEPENDENT, TRANSACTIONAL, TRANSACTION_ENDED, INTERRUPTED
+    }
+
+    /**
+     * Coordinates the exchanges of one operation under a single request queue lease.
+     * <p>Each exchange waits for the preceding response to drain. The operation retains the lease
+     * across exchanges so that another operation cannot run between bindings of the same statement.
+     */
+    class ExecutionLifecycle {
+
+        private final RequestQueue.Lease lease;
+
+        private volatile ReactorNettyClient.Continuation continuation = ReactorNettyClient.Continuation.INDEPENDENT;
+
+        private volatile Mono<Void> drained = Mono.empty();
+
+        private volatile boolean finished;
+
+        private volatile ExchangeLifecycle current;
+
+        ExecutionLifecycle(RequestQueue.Lease lease) {
+            this.lease = lease;
+        }
+
+        /**
+         * Record a transaction change before the client updates its transaction status.
+         * A binding that starts and commits its own transaction can continue with the next binding.
+         */
+        void transactionChanged(EnvChangeToken.EnvChangeType change) {
+            if (change == EnvChangeToken.EnvChangeType.CommitTx && this.continuation == ReactorNettyClient.Continuation.INDEPENDENT) {
+                return;
+            }
+            if (change == EnvChangeToken.EnvChangeType.RollbackTx || ReactorNettyClient.this.transactionStatus == TransactionStatus.STARTED) {
+                this.continuation = ReactorNettyClient.Continuation.TRANSACTION_ENDED;
+            }
+        }
+
+        /**
+         * Schedule an exchange after its predecessor drains. Once {@link #finish()} starts,
+         * only exchanges that restore session settings may proceed.
+         */
+        void submit(ExchangeLifecycle exchange, boolean restoration) {
+
+            Sinks.Empty<Void> complete = Sinks.empty();
+            Mono<Void> previous;
+
+            synchronized (this) {
+                if (this.finished != restoration) {
+                    exchange.fail(new IllegalStateException("Execution has ended"));
+                    return;
+                }
+                previous = this.drained;
+                this.drained = complete.asMono();
+            }
+
+            previous.subscribe(null, exchange::fail, () -> {
+                if (this.finished != restoration || !isConnected()) {
+                    exchange.fail(new IllegalStateException("Execution or connection has ended"));
+                    complete.tryEmitEmpty();
+                    return;
+                }
+
+                if (!restoration) {
+                    if (this.continuation == ReactorNettyClient.Continuation.TRANSACTION_ENDED || this.continuation == ReactorNettyClient.Continuation.INTERRUPTED) {
+                        exchange.fail(new IllegalStateException(this.continuation == ReactorNettyClient.Continuation.INTERRUPTED ?
+                            "Execution was cancelled" : "Cannot continue execution after the transaction ended"));
+                        complete.tryEmitEmpty();
+                        return;
+                    }
+                    this.continuation = ReactorNettyClient.this.transactionStatus == TransactionStatus.STARTED ? ReactorNettyClient.Continuation.TRANSACTIONAL :
+                        ReactorNettyClient.Continuation.INDEPENDENT;
+                    this.current = exchange;
+                    ReactorNettyClient.this.activeExecution = this;
+                }
+                exchange.admit(new RequestQueue.Lease(() -> {
+                    ReactorNettyClient.this.activeExecution = null;
+                    this.current = null;
+                    complete.tryEmitEmpty();
+                }));
+            });
+        }
+
+        /**
+         * Wait for outstanding responses to drain and restore pending settings if the transaction
+         * has ended. Release the lease on success. A restoration failure closes the connection.
+         */
+        public Mono<Void> finish() {
+            synchronized (this) {
+                this.finished = true;
+                return this.drained.then(Mono.defer(this::restore)).doOnSuccess(ignore -> this.lease.release());
+            }
+        }
+
+        private Mono<Void> restore() {
+
+            ReactorNettyClient client = ReactorNettyClient.this;
+            Mono<Void> restoration = client.pendingRestoration;
+            if (restoration == null || client.transactionStatus == TransactionStatus.STARTED) {
+                return Mono.empty();
+            }
+
+            client.restoring = true;
+            return restoration.contextWrite(context -> context.put(client, this).put(this, true))
+                .then(Mono.defer(() -> this.drained))
+                .doOnSuccess(ignore -> {
+                    client.restoring = false;
+                    client.pendingRestoration = null;
+                })
+                .doOnError(failure -> {
+                    client.restoring = false;
+                    client.requestSink.close();
+                    try {
+                        client.terminateConnection(() -> failure);
+                    } finally {
+                        client.connection.dispose();
+                    }
+                });
         }
 
     }

@@ -19,7 +19,12 @@ package io.r2dbc.mssql;
 import io.netty.util.ReferenceCountUtil;
 import io.r2dbc.mssql.client.ConnectionContext;
 import io.r2dbc.mssql.codec.Codecs;
-import io.r2dbc.mssql.message.token.*;
+import io.r2dbc.mssql.message.token.AbstractDoneToken;
+import io.r2dbc.mssql.message.token.ColumnMetadataToken;
+import io.r2dbc.mssql.message.token.ErrorToken;
+import io.r2dbc.mssql.message.token.NbcRowToken;
+import io.r2dbc.mssql.message.token.ReturnValue;
+import io.r2dbc.mssql.message.token.RowToken;
 import io.r2dbc.mssql.util.Assert;
 import io.r2dbc.spi.Readable;
 import io.r2dbc.spi.Result;
@@ -158,27 +163,27 @@ final class DefaultMssqlResult implements MssqlResult {
                 }
             }).filter(it -> !(it instanceof ReturnValue));
 
-            mappedReturnValues = Flux.defer(() -> {
+            mappedReturnValues = Flux.<MssqlReturnValues>defer(() -> {
 
                 synchronized (returnValues) {
                     if (!returnValues.isEmpty() && returnValuesHandedOff.compareAndSet(false, true)) {
 
-                        MssqlReturnValues mssqlReturnValues = MssqlReturnValues.toReturnValues(this.codecs, returnValues);
-
-                        try {
-                            return Flux.just(mappingFunction.apply(mssqlReturnValues));
-                        } finally {
-                            mssqlReturnValues.release();
-                        }
+                        return Flux.just(MssqlReturnValues.toReturnValues(this.codecs, returnValues));
                     }
                 }
 
                 return Flux.empty();
+            }).doOnDiscard(MssqlReturnValues.class, MssqlReturnValues::release).map(values -> {
+                try {
+                    return mappingFunction.apply(values);
+                } finally {
+                    values.release();
+                }
             });
         }
 
         Flux<T> mapped = messages
-            .handle((message, sink) -> {
+            .<MssqlRow>handle((message, sink) -> {
 
                 if (message instanceof AbstractDoneToken) {
 
@@ -216,13 +221,7 @@ final class DefaultMssqlResult implements MssqlResult {
                         return;
                     }
 
-                    MssqlRow row = MssqlRow.toRow(this.codecs, (RowToken) message, rowMetadata);
-                    try {
-                        sink.next(mappingFunction.apply(row));
-                    } finally {
-                        row.release();
-                    }
-
+                    sink.next(MssqlRow.toRow(this.codecs, (RowToken) message, rowMetadata));
                     return;
                 }
 
@@ -237,6 +236,15 @@ final class DefaultMssqlResult implements MssqlResult {
                 }
 
                 ReferenceCountUtil.release(message);
+            })
+            .limitRate(1)
+            .doOnDiscard(MssqlRow.class, MssqlRow::release)
+            .map(row -> {
+                try {
+                    return mappingFunction.apply(row);
+                } finally {
+                    row.release();
+                }
             });
 
         if (this.expectReturnValues) {

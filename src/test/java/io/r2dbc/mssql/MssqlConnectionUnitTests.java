@@ -18,6 +18,7 @@ package io.r2dbc.mssql;
 
 import io.r2dbc.mssql.client.Client;
 import io.r2dbc.mssql.client.ConnectionContext;
+import io.r2dbc.mssql.client.Conversation;
 import io.r2dbc.mssql.client.TestClient;
 import io.r2dbc.mssql.client.TransactionStatus;
 import io.r2dbc.mssql.message.TransactionDescriptor;
@@ -25,11 +26,13 @@ import io.r2dbc.mssql.message.token.DoneToken;
 import io.r2dbc.mssql.message.token.ErrorToken;
 import io.r2dbc.mssql.message.token.SqlBatch;
 import io.r2dbc.spi.IsolationLevel;
+import io.r2dbc.spi.R2dbcException;
 import io.r2dbc.spi.ValidationDepth;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.reactivestreams.Publisher;
 import reactor.test.StepVerifier;
 
 import java.time.Duration;
@@ -38,11 +41,11 @@ import java.util.stream.Stream;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.mockito.Mockito.atLeast;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 /**
@@ -74,8 +77,9 @@ class MssqlConnectionUnitTests {
     @Test
     void shouldBeginTransactionFromExplicitState() {
 
-        TestClient client =
-                TestClient.builder().withTransactionStatus(TransactionStatus.EXPLICIT).expectRequest(SqlBatch.create(1, TransactionDescriptor.empty(), "BEGIN TRANSACTION;")).thenRespond(DoneToken.create(0)).build();
+        TestClient client = TestClient.builder().withTransactionStatus(TransactionStatus.EXPLICIT)
+            .expectRequest(SqlBatch.create(1, TransactionDescriptor.empty(), "SET IMPLICIT_TRANSACTIONS OFF;BEGIN TRANSACTION;SET IMPLICIT_TRANSACTIONS ON;"))
+            .thenRespond(DoneToken.create(0)).build();
 
         MssqlConnection connection = new MssqlConnection(client, metadata, conectionOptions);
 
@@ -85,11 +89,30 @@ class MssqlConnectionUnitTests {
     }
 
     @Test
+    void shouldCloseWhenManualModeCannotBeRestoredAfterFailedBegin() {
+
+        TestClient client = TestClient.builder().withTransactionStatus(TransactionStatus.EXPLICIT).expectClose()
+            .expectRequest(SqlBatch.create(1, TransactionDescriptor.empty(), "SET IMPLICIT_TRANSACTIONS OFF;BEGIN TRANSACTION;SET IMPLICIT_TRANSACTIONS ON;"))
+            .thenRespond(new ErrorToken(1, 50001, 1, 16, "Begin failed", "", "", 0), DoneToken.create(0))
+            .expectRequest(SqlBatch.create(1, TransactionDescriptor.empty(), "SET IMPLICIT_TRANSACTIONS ON;"))
+            .thenRespond(new ErrorToken(1, 50002, 1, 16, "Restore failed", "", "", 0), DoneToken.create(0)).build();
+
+        MssqlConnection connection = new MssqlConnection(client, metadata, conectionOptions);
+
+        connection.beginTransaction().as(StepVerifier::create)
+            .expectErrorMatches(e -> e instanceof R2dbcException && ((R2dbcException) e).getErrorCode() == 50001)
+            .verify();
+
+        assertThat(client.isClosed()).isTrue();
+    }
+
+    @Test
     void shouldNotBeginTransactionFromStartedState() {
 
-        Client clientMock = mock(Client.class);
+        Client clientMock = mock(Client.class, CALLS_REAL_METHODS);
         when(clientMock.getContext()).thenReturn(new ConnectionContext());
         when(clientMock.getTransactionStatus()).thenReturn(TransactionStatus.STARTED);
+        when(clientMock.execute(any(Publisher.class))).thenAnswer(it -> it.getArgument(0));
 
         MssqlConnection connection = new MssqlConnection(clientMock, metadata, conectionOptions);
 
@@ -97,9 +120,7 @@ class MssqlConnectionUnitTests {
                 .as(StepVerifier::create)
                 .verifyComplete();
 
-        verify(clientMock, times(2)).getTransactionStatus();
-        verify(clientMock, atLeast(1)).getContext();
-        verifyNoMoreInteractions(clientMock);
+        verify(clientMock, never()).exchange(any(), any(Conversation.class));
     }
 
     @Test
@@ -118,9 +139,10 @@ class MssqlConnectionUnitTests {
     @Test
     void shouldNotCommitInAutoCommitState() {
 
-        Client clientMock = mock(Client.class);
+        Client clientMock = mock(Client.class, CALLS_REAL_METHODS);
         when(clientMock.getContext()).thenReturn(new ConnectionContext());
         when(clientMock.getTransactionStatus()).thenReturn(TransactionStatus.AUTO_COMMIT);
+        when(clientMock.execute(any(Publisher.class))).thenAnswer(it -> it.getArgument(0));
 
         MssqlConnection connection = new MssqlConnection(clientMock, metadata, conectionOptions);
 
@@ -128,9 +150,7 @@ class MssqlConnectionUnitTests {
                 .as(StepVerifier::create)
                 .verifyComplete();
 
-        verify(clientMock, times(2)).getTransactionStatus();
-        verify(clientMock, atLeast(1)).getContext();
-        verifyNoMoreInteractions(clientMock);
+        verify(clientMock, never()).exchange(any(), any(Conversation.class));
     }
 
     @Test
@@ -149,9 +169,10 @@ class MssqlConnectionUnitTests {
     @Test
     void shouldNotRollbackInAutoCommitState() {
 
-        Client clientMock = mock(Client.class);
+        Client clientMock = mock(Client.class, CALLS_REAL_METHODS);
         when(clientMock.getContext()).thenReturn(new ConnectionContext());
         when(clientMock.getTransactionStatus()).thenReturn(TransactionStatus.AUTO_COMMIT);
+        when(clientMock.execute(any(Publisher.class))).thenAnswer(it -> it.getArgument(0));
 
         MssqlConnection connection = new MssqlConnection(clientMock, metadata, conectionOptions);
 
@@ -159,9 +180,7 @@ class MssqlConnectionUnitTests {
                 .as(StepVerifier::create)
                 .verifyComplete();
 
-        verify(clientMock, times(2)).getTransactionStatus();
-        verify(clientMock, atLeast(1)).getContext();
-        verifyNoMoreInteractions(clientMock);
+        verify(clientMock, never()).exchange(any(), any(Conversation.class));
     }
 
     @Test
@@ -188,9 +207,7 @@ class MssqlConnectionUnitTests {
     @ValueSource(strings = {"0", "a", "A", "foo", "foo_bar"})
     void shouldAllowSavepointNames(String name) {
 
-        Client clientMock = mock(Client.class);
-        when(clientMock.getContext()).thenReturn(new ConnectionContext());
-        MssqlConnection connection = new MssqlConnection(clientMock, metadata, conectionOptions);
+        MssqlConnection connection = new MssqlConnection(TestClient.NO_OP, metadata, conectionOptions);
 
         assertThat(connection.createSavepoint(name)).isNotNull();
     }
@@ -222,9 +239,10 @@ class MssqlConnectionUnitTests {
     @Test
     void shouldNotRollbackTransactionToSavepointInAutoCommitState() {
 
-        Client clientMock = mock(Client.class);
+        Client clientMock = mock(Client.class, CALLS_REAL_METHODS);
         when(clientMock.getContext()).thenReturn(new ConnectionContext());
         when(clientMock.getTransactionStatus()).thenReturn(TransactionStatus.AUTO_COMMIT);
+        when(clientMock.execute(any(Publisher.class))).thenAnswer(it -> it.getArgument(0));
 
         MssqlConnection connection = new MssqlConnection(clientMock, metadata, conectionOptions);
 
@@ -232,9 +250,7 @@ class MssqlConnectionUnitTests {
                 .as(StepVerifier::create)
                 .verifyComplete();
 
-        verify(clientMock, times(2)).getTransactionStatus();
-        verify(clientMock, atLeast(1)).getContext();
-        verifyNoMoreInteractions(clientMock);
+        verify(clientMock, never()).exchange(any(), any(Conversation.class));
     }
 
     @Test

@@ -29,6 +29,8 @@ public final class DoneToken extends AbstractDoneToken {
 
     public static final byte TYPE = (byte) 0xFD;
 
+    public static final DoneToken ATTENTION_ACK = new DoneToken(DONE_ATTN, 0, 0);
+
     private static final DoneToken[] INTERMEDIATE = new DoneToken[CACHE_SIZE];
 
     private static final DoneToken[] MORE_WITH_COUNT_CACHE = new DoneToken[CACHE_SIZE];
@@ -101,7 +103,7 @@ public final class DoneToken extends AbstractDoneToken {
     }
 
     /**
-     * Check whether the the {@link Message} represents a finished {@link DoneToken}.
+     * Check whether the {@link Message} represents a finished {@link DoneToken}.
      *
      * @param message the message to inspect.
      * @return {@literal true} if the {@link Message} represents a finished {@link DoneToken}.
@@ -128,6 +130,17 @@ public final class DoneToken extends AbstractDoneToken {
         long rowCount = Decode.uLongLong(buffer);
 
         return create0(status, currentCommand, rowCount);
+    }
+
+    /**
+     * Check whether the server ignored the request.
+     *
+     * @param message the message to inspect.
+     * @return {@literal true} if the message is a {@link DoneToken} with only the {@code DONE_ERROR} flag set.
+     * @since 1.1
+     */
+    public static boolean isRequestIgnored(Message message) {
+        return message instanceof DoneToken && ((DoneToken) message).getStatus() == DONE_ERROR;
     }
 
     private static DoneToken create0(int status, int currentCommand, long rowCount) {
