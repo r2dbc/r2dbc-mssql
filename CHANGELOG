@@ -1,6 +1,17 @@
 R2DBC MSSQL Changelog
 =============================
 
+1.0.8.RELEASE
+------------------
+* Add support for `char[]` parameters #362
+* Add support for `CharBuffer` #363
+* Rows buffered in result windows are not released on cancellation #368
+* `Blob` and `Clob` parameters not consistently discarded on cancellation #369
+* `getColumnMetadata(null)` throws `NullPointerException` #366
+* Explicit `Parameters` type not honored for strings encoding `VARCHAR` as `NVARCHAR` #367
+* `releaseSavepoint(null)` does not throw an exception #364
+* `createSavepoint(…)` leaves auto-commit disabled after commit #370
+
 1.0.7.RELEASE
 ------------------
 * Azure SNI connection through tunnel #312
